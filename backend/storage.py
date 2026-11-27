@@ -18,6 +18,7 @@ from typing import Any, Iterable
 from config import RISK_LEVELS, get_settings
 from models import (
     DailyRecord,
+    FyRecordRow,
     MessageRow,
     RiskFlag,
     ScaleScore,
@@ -67,7 +68,13 @@ CREATE TABLE IF NOT EXISTS session(
   id TEXT PRIMARY KEY, user_id TEXT, started_at TEXT,
   ended_at TEXT DEFAULT '', summary TEXT DEFAULT '',
   last_risk TEXT DEFAULT 'none', cbt_stage TEXT DEFAULT 'none',
-  interrupted INTEGER DEFAULT 0
+  interrupted INTEGER DEFAULT 0, school TEXT NOT NULL DEFAULT 'cbt'
+);
+CREATE TABLE IF NOT EXISTS fy_record(
+  session_id TEXT PRIMARY KEY,
+  record_json TEXT DEFAULT '{}',
+  version TEXT DEFAULT '',
+  updated_at TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS message(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,8 +122,21 @@ def _conn() -> sqlite3.Connection:
         c.execute("PRAGMA synchronous=NORMAL")
         c.execute("PRAGMA busy_timeout=30000")
         c.executescript(DDL)
+        _migrate(c)
         _local.conn = c
     return _local.conn
+
+
+def _migrate(c: sqlite3.Connection) -> None:
+    """轻量 SQLite 迁移：CREATE TABLE IF NOT EXISTS 不会给旧表补列。
+
+    旧部署的 session 表没有 school；补列并默认 cbt，保证升级后
+    所有历史会话与 checkpoint 继续走原有流派 A 引擎。
+    """
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(session)")}
+    if "school" not in cols:
+        c.execute("ALTER TABLE session ADD COLUMN school TEXT NOT NULL DEFAULT 'cbt'")
+        c.commit()
 
 
 @contextmanager
@@ -402,15 +422,19 @@ def latest_risk_level(user_id: str) -> str:
 
 # ---------------------------------------------------------------- session / message
 def upsert_session(s: SessionRow) -> None:
+    # 显式列名：加列后不能再依赖位置型 INSERT INTO session VALUES(...)。
     with tx() as c:
         c.execute(
-            """INSERT INTO session VALUES(?,?,?,?,?,?,?,?)
+            """INSERT INTO session
+               (id,user_id,started_at,ended_at,summary,last_risk,cbt_stage,
+                interrupted,school)
+               VALUES(?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET
                  ended_at=excluded.ended_at, summary=excluded.summary,
                  last_risk=excluded.last_risk, cbt_stage=excluded.cbt_stage,
-                 interrupted=excluded.interrupted""",
+                 interrupted=excluded.interrupted, school=excluded.school""",
             (s.id, s.user_id, s.started_at, s.ended_at, s.summary,
-             s.last_risk, s.cbt_stage, int(s.interrupted)),
+             s.last_risk, s.cbt_stage, int(s.interrupted), s.school or "cbt"),
         )
 
 
@@ -423,6 +447,7 @@ def get_session(sid: str) -> SessionRow | None:
         id=r["id"], user_id=r["user_id"], started_at=r["started_at"],
         ended_at=r["ended_at"], summary=r["summary"], last_risk=r["last_risk"],
         cbt_stage=r["cbt_stage"], interrupted=bool(r["interrupted"]),
+        school=r["school"] or "cbt",
     )
 
 
@@ -435,7 +460,8 @@ def list_sessions(user_id: str, limit: int = 30) -> list[SessionRow]:
     return [
         SessionRow(id=r["id"], user_id=r["user_id"], started_at=r["started_at"],
                    ended_at=r["ended_at"], summary=r["summary"], last_risk=r["last_risk"],
-                   cbt_stage=r["cbt_stage"], interrupted=bool(r["interrupted"]))
+                   cbt_stage=r["cbt_stage"], interrupted=bool(r["interrupted"]),
+                   school=r["school"] or "cbt")
         for r in rows
     ]
 
@@ -462,6 +488,43 @@ def list_messages(session_id: str, limit: int = 200) -> list[MessageRow]:
                    meta=_lj(r["meta"], {}), ts=r["ts"])
         for r in rows
     ]
+
+
+# ---------------------------------------------------------------- fy_record（流派 B）
+def save_fy_record(session_id: str, record: dict[str, Any], version: str = "") -> None:
+    """把 fy 的跨轮事实/假设/未知/任务记录写入独立表。
+
+    checkpoint 仍保存同一份状态；数据库写失败只影响可查询记录，
+    不会让本轮回复或流程状态丢失。
+    """
+    with tx() as c:
+        c.execute(
+            """INSERT INTO fy_record(session_id,record_json,version,updated_at)
+               VALUES(?,?,?,?)
+               ON CONFLICT(session_id) DO UPDATE SET
+                 record_json=excluded.record_json, version=excluded.version,
+                 updated_at=excluded.updated_at""",
+            (session_id, _j(record or {}), version, now_iso()),
+        )
+
+
+def get_fy_record(session_id: str) -> FyRecordRow | None:
+    with tx() as c:
+        r = c.execute("SELECT * FROM fy_record WHERE session_id=?", (session_id,)).fetchone()
+    if not r:
+        return None
+    return FyRecordRow(session_id=r["session_id"], record=_lj(r["record_json"], {}),
+                       version=r["version"] or "", updated_at=r["updated_at"] or "")
+
+
+def set_session_school(session_id: str, school: str) -> SessionRow | None:
+    """切换已有会话的流派，不重置 cbt_stage / fy_node 等对方状态。"""
+    with tx() as c:
+        r = c.execute("SELECT * FROM session WHERE id=?", (session_id,)).fetchone()
+        if not r:
+            return None
+        c.execute("UPDATE session SET school=? WHERE id=?", (school, session_id))
+    return get_session(session_id)
 
 
 # ---------------------------------------------------------------- audit

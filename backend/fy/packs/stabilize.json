@@ -1,0 +1,18 @@
+{
+  "id": "stabilize",
+  "label": "当下稳定",
+  "version": "1.0.0",
+  "goal": "在无明显紧急安全线索时，帮助用户稍微缓和当下的激动或紧张。",
+  "trigger": { "emotion_intensity_min": 7, "risk_level_max": 1 },
+  "required_inputs": ["用户明确同意", "当前情绪强度", "安全分流结果"],
+  "allowed_actions": ["征询是否愿意做短练习", "引导把注意力放在当下可感知的事物", "检查感受"],
+  "steps": [
+    "说明可以只试很短一下，过程中随时停",
+    "邀请用户把一个可感知的稳定锚点说出来",
+    "请用户用一两个词描述现在的感受"
+  ],
+  "outputs": ["reply_text", "feedback", "pack_step"],
+  "stop_switch": { "on": ["拒绝", "不适", "风险线索"], "to": "N5_or_safety" },
+  "failure_fallback": "停止练习并回到倾听，不宣称技巧有效",
+  "acceptance": ["无同意不强推练习", "不提供诊断或病因结论", "不覆盖共用安全分支"]
+}

@@ -1,0 +1,18 @@
+{
+  "id": "small_action",
+  "label": "小行动与执行支持",
+  "version": "1.0.0",
+  "goal": "在目标清楚但不知如何开始时，协商一个最小、可放弃、可观察的行动。",
+  "trigger": { "goal_clear": true, "user_intent": ["relief", "solve"] },
+  "required_inputs": ["用户目标", "本轮同意", "现实障碍", "可用资源"],
+  "allowed_actions": ["协商最小一步", "讨论障碍与备选", "确认是否愿意试"],
+  "steps": [
+    "把目标缩到一件近期可完成的小事",
+    "询问一个可能的障碍和一个可用支持",
+    "说明做不到也没关系，之后可调整"
+  ],
+  "outputs": ["reply_text", "tasks", "feedback"],
+  "stop_switch": { "on": ["拒绝", "负担升高", "目标变化"], "to": "N5_or_N1" },
+  "failure_fallback": "回退倾听，不替孩子做强制承诺",
+  "acceptance": ["不设过高目标", "不命令", "不把行动写成疗效保证"]
+}

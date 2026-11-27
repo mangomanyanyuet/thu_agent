@@ -1,7 +1,7 @@
 """API 请求/响应模型。"""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -20,6 +20,13 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
     text: str = Field(min_length=1, max_length=4000)
     voice: VoiceMeta | None = None
+    # 仅在未传 session_id、需要自动创建会话时生效；已有会话以 DB 中保存的流派为准。
+    school: Literal["cbt", "fy"] | None = None
+
+
+class SchoolSwitchRequest(BaseModel):
+    """切换已有会话的常规会谈流派；两套引擎的状态互不覆盖。"""
+    school: Literal["cbt", "fy"]
 
 
 # ---------------------------------------------------------------- 陪伴会话

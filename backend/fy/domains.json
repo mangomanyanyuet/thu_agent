@@ -1,0 +1,49 @@
+{
+  "id": "fy_domains_v1",
+  "version": "1.0.0",
+  "note": "首版优先覆盖示例，不是穷尽的诊断分类；新增领域只需加一项。",
+  "domains": [
+    {
+      "id": "school_avoidance",
+      "label": "返校 / 学校回避",
+      "dimensions": ["D01", "D02", "D03", "D06", "D08", "D09"],
+      "focus": "人际压力 / 学习负担 / 身体体验 / 现实安全",
+      "support": ["倾听", "情绪稳定", "问题拆解", "求助与小行动"]
+    },
+    {
+      "id": "low_mood",
+      "label": "情绪低落 / 动力不足",
+      "dimensions": ["D02", "D05", "D06", "D07", "D09"],
+      "focus": "负担、活动减少、既往有效资源、变化",
+      "support": ["共情", "低负担行动", "现实支持"]
+    },
+    {
+      "id": "anxiety",
+      "label": "担忧与焦虑",
+      "dimensions": ["D01", "D03", "D04", "D05", "D06"],
+      "focus": "预期、回避、身体紧绷、可控部分",
+      "support": ["稳定练习", "担忧梳理", "小步骤"]
+    },
+    {
+      "id": "family_conflict",
+      "label": "家庭冲突",
+      "dimensions": ["D01", "D02", "D03", "D08", "D10"],
+      "focus": "事件视角、边界、是否适合沟通",
+      "support": ["情绪支持", "沟通准备", "现实求助"]
+    },
+    {
+      "id": "attention_executive",
+      "label": "注意力与执行困难",
+      "dimensions": ["D01", "D05", "D06", "D08", "D09"],
+      "focus": "任务结构、环境阻碍、已有策略",
+      "support": ["任务拆分", "环境调整", "进展复盘"]
+    },
+    {
+      "id": "peer_relationship",
+      "label": "同伴关系",
+      "dimensions": ["D01", "D02", "D03", "D08", "D09"],
+      "focus": "关系事件、主观意义、资源和安全",
+      "support": ["关系梳理", "沟通支持", "求助"]
+    }
+  ]
+}

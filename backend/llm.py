@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -23,6 +24,8 @@ from models import (
     EmotionAssessment,
     EmotionLabel,
     ExtractedFacts,
+    FyAssessment,
+    FyOutput,
     RiskAssessment,
     RiskLevel,
     TurnAssessment,
@@ -40,7 +43,8 @@ class LLMError(RuntimeError):
 class MockLLM:
     """离线兜底实现：规则 + 启发式，保证任何环境下都有确定行为。"""
 
-    def structured(self, schema: type[T], system: str, user: str) -> T:
+    def structured(self, schema: type[T], system: str, user: str,
+                   thinking: bool | None = None) -> T:
         text = user.lower()
         if schema is RiskAssessment:
             return _mock_risk(text)  # type: ignore[return-value]
@@ -50,6 +54,10 @@ class MockLLM:
             return _mock_facts(user)  # type: ignore[return-value]
         if schema is TurnAssessment:
             return _mock_assessment(text)  # type: ignore[return-value]
+        if schema is FyAssessment:
+            return _mock_fy_assessment(user)  # type: ignore[return-value]
+        if schema is FyOutput:
+            return _mock_fy_output(system, user)  # type: ignore[return-value]
         raise LLMError(f"MockLLM 未支持的 schema: {schema}")
 
     def complete(self, system: str, messages: list[dict[str, str]]) -> str:
@@ -57,11 +65,162 @@ class MockLLM:
         risk = _mock_risk(last.lower()).level
         if risk in (RiskLevel.high, RiskLevel.imminent):
             return _crisis_reply()
+        if "## 本次 fy 节点" in system:
+            if "本轮不追问" in system:
+                return "好，我们先不问了。你想说什么我都在，也可以先到这里。"
+            return "我先听到你说的这部分了。我们一起慢慢来，先不急着往下问。"
         return _cbt_reply(last)
 
     def stream(self, system: str, messages: list[dict[str, str]]) -> Iterator[str]:
         for ch in self.complete(system, messages):
             yield ch
+
+
+# ------------------------------------------------------------------ 流派 B 的确定性 Mock
+def _fy_user_text(user: str) -> str:
+    m = re.search(r"用户本轮表达[:：]\s*(.*)", user or "", re.S)
+    return (m.group(1) if m else user or "").strip()
+
+
+def _mock_fy_assessment(user: str) -> FyAssessment:
+    text = _fy_user_text(user)
+    refused = any(p in text for p in ("别问了", "不要再问", "不想回答", "不想说",
+                                      "先别问", "停下来", "停一下", "不想聊"))
+    wants_end = any(p in text for p in ("先到这", "结束吧", "今天就到这", "不想聊了"))
+    consent = True if any(p in text for p in ("愿意", "试试", "好，", "先让我", "可以")) else None
+    if refused:
+        consent = False
+    method_effective: bool | None = None
+    if any(p in text for p in ("好一点", "缓和", "舒服一点")):
+        method_effective = True
+    elif any(p in text for p in ("没用", "不舒服", "不行", "更难受")):
+        method_effective = False
+    if any(p in text for p in ("对。", "对的", "是的", "嗯")):
+        hypothesis_response = "confirmed"
+    elif any(p in text for p in ("不对", "不是这样", "不完全是")):
+        hypothesis_response = "corrected"
+    elif any(p in text for p in ("不认可", "不是")):
+        hypothesis_response = "rejected"
+    else:
+        hypothesis_response = "none"
+    if refused:
+        intent = "vent"
+    elif any(p in text for p in ("只是想说", "听我说", "说说就好")):
+        intent = "vent"
+    elif any(p in text for p in ("为什么", "想明白", "想搞清楚")):
+        intent = "understand"
+    elif any(p in text for p in ("怎么办", "帮我想", "怎么更", "给个建议")):
+        intent = "solve"
+    elif any(p in text for p in ("紧张", "难受", "缓和", "别那么", "帮帮我")):
+        intent = "relief"
+    else:
+        intent = "unclear"
+
+    domains: list[dict[str, Any]] = []
+    def add(did: str, conf: float = 0.8) -> None:
+        if did not in [d["id"] for d in domains]:
+            domains.append({"id": did, "confidence": conf, "needs_verify": True})
+    if any(p in text for p in ("学校", "教室", "上学", "返校", "同学")):
+        add("school_avoidance", 0.9)
+    if any(p in text for p in ("紧张", "担心", "焦虑", "怕")):
+        add("anxiety", 0.75)
+    if any(p in text for p in ("低落", "没劲", "不想动")):
+        add("low_mood", 0.7)
+    if any(p in text for p in ("爸妈", "家里", "父母")):
+        add("family_conflict", 0.7)
+    if any(p in text for p in ("作业", "拖延", "做不完")):
+        add("attention_executive", 0.7)
+    if any(p in text for p in ("朋友", "同伴", "关系")):
+        add("peer_relationship", 0.7)
+
+    sufficient = (any(p in text for p in ("因为", "怕他们", "对。我想", "好一点", "同学会盯着"))
+                  or len(text) > 25)
+    if refused:
+        sufficient = True
+    return FyAssessment(
+        user_intent=intent, consent=consent, refused=refused,
+        wants_end=wants_end, info_sufficient=sufficient,
+        gap_value=0.3 if sufficient else 0.8,
+        burden=0.8 if refused else 0.1, domain_ids=domains,
+        hypothesis_response=hypothesis_response,
+        topic_changed=any(p in text for p in ("换个话题", "说别的", "另外一件事")),
+        method_effective=method_effective,
+        goal_clear=any(p in text for p in ("我想", "希望", "想要")),
+        repeated_worry=any(p in text for p in ("担心", "怕", "总是想")),
+        communication_difficulty=any(p in text for p in ("沟通", "跟他说", "开口")),
+        rationale="deterministic fy mock",
+    )
+
+
+def _mock_fy_output(system: str, user: str) -> FyOutput:
+    text = _fy_user_text(user)
+    node_m = re.search(r"节点 id：([A-Z0-9]+)", system or "")
+    node = node_m.group(1) if node_m else "N1"
+    dim_m = re.search(r"选中维度：([A-Z0-9]+)", system or "")
+    dim = dim_m.group(1) if dim_m else ""
+    q_m = re.search(r"只问这一个问题：(.+)", system or "")
+    question = q_m.group(1).strip() if q_m else ""
+    pack_m = re.search(r"能力包：([a-z_]+)", system or "")
+    pack_id = pack_m.group(1) if pack_m else ""
+    opt_m = re.search(r"本轮允许的能力包选项：(.+)", system or "")
+    options = [x.strip() for x in opt_m.group(1).split("、") if x.strip()] if opt_m else []
+    no_probe = "本轮不追问" in (system or "")
+    just_vent = "只想倾诉" in (system or "")
+
+    if just_vent:
+        reply = "听起来这件事让你挺不容易的。你想说的时候，我在这里慢慢听。"
+    elif no_probe:
+        reply = "好，我们先不问了。你想说什么我都在，也可以先到这里。"
+    elif node == "N1":
+        reply = "听起来一想到这件事，你就挺难受的。想先跟我说说发生了什么吗？"
+    elif node == "N2":
+        reply = "我先记下你说的这部分。最近是哪一件事让你最不好受？"
+    elif node == "N3":
+        reply = question or "这部分我还不太确定，能再多说一点点吗？"
+    elif node == "N4":
+        reply = f"所以你最在意的是「{text}」这部分，我理解得对吗？"
+    elif node == "N5":
+        reply = "我们可以先试试让当下缓和一点，也可以一起想想更小的一步。你想先试哪个？"
+    elif node == "N6":
+        reply = "好。如果你愿意，我们先试一个短一点的练习，过程中不舒服随时停。"
+    elif node == "N7":
+        reply = "你注意到有一点变化了。今天先到这里也可以，之后想继续我们再接着聊。"
+    else:
+        reply = "我在听，你可以按自己的节奏说。"
+
+    action = {"N1": "clarify", "N2": "clarify", "N3": "probe",
+              "N4": "verify", "N5": "clarify", "N6": "pack",
+              "N7": "wrapup"}.get(node, "empathy")
+    next_node = {"N1": "N2", "N2": "N3", "N3": "N4", "N4": "N5",
+                 "N5": "N6", "N6": "N7", "N7": "N1"}.get(node, "N1")
+    patch: dict[str, Any] = {"meta": {"last_node": node}}
+    if text and not no_probe and node != "N7":
+        patch["confirmed_facts"] = [{
+            "dimension": dim or "D02", "text": text, "evidence": text,
+            "source": "user", "source_turn": 0,
+        }]
+    if dim and node == "N3" and question:
+        patch["asked_dims"] = [{"dimension": dim, "question": question,
+                                "confirmed": False}]
+    if node == "N4":
+        patch["hypotheses"] = [{"text": f"暂时理解：{text}", "status": "pending",
+                                "dimension": dim or ""}]
+    if node == "N5":
+        patch["meta"]["last_offered_packs"] = options or ["listen_empathy"]
+    if node == "N6" and pack_id:
+        patch["tasks"] = [{"pack_id": pack_id, "step": 1, "status": "active"}]
+        patch["meta"].update({"last_pack_id": pack_id, "last_pack_step": 1})
+    if node == "N7":
+        patch["feedback"] = [{"text": text, "kind": "subjective_experience"}]
+        patch["meta"]["wrapup_done"] = True
+    return FyOutput(
+        current_node=node, next_node=next_node,
+        reason_code=f"mock:{node}", user_intent="unclear",
+        domain_ids=[], known=[text] if text else [], unknown=[],
+        selected_action=action, reply_text=reply, memory_patch=patch,
+        safety_route="normal", selected_dimension=dim, question=question,
+        pack_id=pack_id, pack_step=1 if node == "N6" else 0,
+    )
 
 
 # 关键词情绪映射已收进 config.EMOTION_KEYWORD_MAP（本文件原 NEG_WORDS）。
@@ -771,7 +930,13 @@ def structured(schema: type[T], system: str, user: str,
     整轮静默回落 mock（表现是情绪值永远是关键词原型值）。
     """
     try:
-        out = get_llm().structured(schema, system, user, thinking=thinking)
+        provider = get_llm()
+        # 只有 VLLM 的 structured 接受 thinking；OpenAI / HY / Mock 用三参数签名。
+        # 按签名分派，避免自定义 fy 模型因 TypeError 静默降级到 mock。
+        if "thinking" in inspect.signature(provider.structured).parameters:
+            out = provider.structured(schema, system, user, thinking=thinking)
+        else:
+            out = provider.structured(schema, system, user)
     except Exception as exc:  # noqa: BLE001
         _degraded.set(True)
         os.environ.setdefault("MINDTRACE_LLM_FALLBACK", "1")

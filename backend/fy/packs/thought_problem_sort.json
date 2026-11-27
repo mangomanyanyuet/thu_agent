@@ -1,0 +1,18 @@
+{
+  "id": "thought_problem_sort",
+  "label": "思想与问题梳理",
+  "version": "1.0.0",
+  "goal": "在信息基本清楚时，区分事实、担心与可控部分。",
+  "trigger": { "repeated_worry": true, "info_sufficient": true },
+  "required_inputs": ["已确认事实", "用户本轮担忧", "愿意梳理问题"],
+  "allowed_actions": ["区分事实与担心", "找出一个可控部分", "邀请用户确认"],
+  "steps": [
+    "复述用户说过的客观事实，不添加推测",
+    "把反复出现的担心单独命名",
+    "询问其中有没有一小部分是可控的"
+  ],
+  "outputs": ["reply_text", "known", "unknown", "hypotheses"],
+  "stop_switch": { "on": ["负担升高", "拒绝", "话题变化"], "to": "N5_or_N1" },
+  "failure_fallback": "回退倾听或澄清，不直接说用户想错了",
+  "acceptance": ["不告诉孩子想错了", "不把梳理写成诊断", "一次只处理一个重点"]
+}

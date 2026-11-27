@@ -323,6 +323,8 @@ class SessionRow:
     last_risk: str = "none"
     cbt_stage: str = "none"
     interrupted: bool = False
+    # 常规会谈流派：cbt（原有）或 fy（独立节点引擎）。旧数据回填 cbt。
+    school: str = "cbt"
 
 
 @dataclass
@@ -339,3 +341,163 @@ class MessageRow:
 
 def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+@dataclass
+class FyRecordRow:
+    """流派 B 的跨轮咨询流程记录；与长期画像分开保存。"""
+    session_id: str
+    record: dict[str, Any] = field(default_factory=dict)
+    version: str = ""
+    updated_at: str = ""
+
+
+# ---------------------------------------------------------------- 流派 B：fy
+_FY_INTENT_ALIASES = {
+    "倾诉": "vent", "只想倾诉": "vent", "倣诉": "vent",
+    "理解问题": "understand", "理解": "understand",
+    "缓解当下": "relief", "缓解": "relief",
+    "寻求办法": "solve", "想办法": "solve",
+    "不明确": "unclear", "未知": "unclear",
+    "vent": "vent", "understand": "understand", "relief": "relief",
+    "solve": "solve", "unclear": "unclear",
+}
+_FY_DOMAIN_ALIASES = {
+    "school_avoidance": "school_avoidance", "返校/学校回避": "school_avoidance",
+    "返校": "school_avoidance", "学校回避": "school_avoidance",
+    "low_mood": "low_mood", "情绪低落/动力不足": "low_mood",
+    "情绪低落": "low_mood", "动力不足": "low_mood",
+    "anxiety": "anxiety", "担忧与焦虑": "anxiety", "担忧": "anxiety", "焦虑": "anxiety",
+    "family_conflict": "family_conflict", "家庭冲突": "family_conflict",
+    "attention_executive": "attention_executive", "注意力与执行困难": "attention_executive",
+    "peer_relationship": "peer_relationship", "同伴关系": "peer_relationship",
+}
+_FY_HYPOTHESIS_ALIASES = {
+    "认可": "confirmed", "已认可": "confirmed", "confirmed": "confirmed",
+    "纠正": "corrected", "已纠正": "corrected", "corrected": "corrected",
+    "不认可": "rejected", "已否定": "rejected", "rejected": "rejected",
+    "未回答": "none", "none": "none", "未知": "none",
+}
+_FY_ACTION_ALIASES = {
+    "共情": "empathy", "倾听": "empathy", "empathy": "empathy",
+    "澄清": "clarify", "clarify": "clarify",
+    "追问": "probe", "probe": "probe",
+    "核实": "verify", "verify": "verify",
+    "能力包": "pack", "稳定": "pack", "pack": "pack",
+    "收束": "wrapup", "wrapup": "wrapup",
+}
+
+
+def _fy_enum(value: Any, aliases: dict[str, str], default: str) -> str:
+    v = str(value or "").strip()
+    return aliases.get(v, v if v in aliases.values() else default)
+
+
+class FyDomainHit(BaseModel):
+    id: str = ""
+    confidence: float = Field(default=0.5, ge=0, le=1)
+    needs_verify: bool = True
+
+
+class FyAssessment(BaseModel):
+    """fy_assess 的本轮信号；每轮刷新，不隐式沿用上一轮。"""
+    user_intent: str = "unclear"
+    consent: bool | None = None
+    refused: bool = False
+    wants_end: bool = False
+    info_sufficient: bool = False
+    gap_value: float = Field(default=0.8, ge=0, le=1)
+    burden: float = Field(default=0.0, ge=0, le=1)
+    domain_ids: list[FyDomainHit] = Field(default_factory=list)
+    hypothesis_response: str = "none"
+    topic_changed: bool = False
+    method_effective: bool | None = None
+    goal_clear: bool = False
+    repeated_worry: bool = False
+    communication_difficulty: bool = False
+    rationale: str = ""
+
+    @field_validator("user_intent", mode="before")
+    @classmethod
+    def _intent(cls, v):
+        return _fy_enum(v, _FY_INTENT_ALIASES, "unclear")
+
+    @field_validator("hypothesis_response", mode="before")
+    @classmethod
+    def _hypothesis(cls, v):
+        return _fy_enum(v, _FY_HYPOTHESIS_ALIASES, "none")
+
+    @field_validator("domain_ids", mode="before")
+    @classmethod
+    def _domains(cls, v):
+        if not isinstance(v, list):
+            return []
+        out = []
+        for item in v:
+            if isinstance(item, str):
+                raw = {"id": item}
+            elif isinstance(item, dict):
+                raw = dict(item)
+            elif isinstance(item, FyDomainHit):
+                raw = item.model_dump()
+            else:
+                continue
+            did = str(raw.get("id") or raw.get("domain_id") or "").strip()
+            if not did:
+                continue
+            try:
+                conf = float(raw.get("confidence", 0.5))
+            except (TypeError, ValueError):
+                conf = 0.5
+            out.append({
+                "id": _FY_DOMAIN_ALIASES.get(did, did),
+                "confidence": max(0.0, min(1.0, conf)),
+                "needs_verify": bool(raw.get("needs_verify", True)),
+            })
+        return out
+
+
+class FyOutput(BaseModel):
+    """fy_respond 的同一次结构化输出；reply_text 是唯一展示给用户的文本。"""
+    current_node: str = "N1"
+    next_node: str = "N1"
+    reason_code: str = ""
+    user_intent: str = "unclear"
+    domain_ids: list[Any] = Field(default_factory=list)
+    known: list[Any] = Field(default_factory=list)
+    unknown: list[Any] = Field(default_factory=list)
+    selected_action: str = "empathy"
+    reply_text: str = ""
+    memory_patch: dict[str, Any] = Field(default_factory=dict)
+    safety_route: str = "normal"
+    selected_dimension: str = ""
+    question: str = ""
+    pack_id: str = ""
+    pack_step: int = 0
+
+    @field_validator("user_intent", mode="before")
+    @classmethod
+    def _intent(cls, v):
+        return _fy_enum(v, _FY_INTENT_ALIASES, "unclear")
+
+    @field_validator("selected_action", mode="before")
+    @classmethod
+    def _action(cls, v):
+        return _fy_enum(v, _FY_ACTION_ALIASES, "empathy")
+
+    @field_validator("domain_ids", mode="before")
+    @classmethod
+    def _domains(cls, v):
+        if not isinstance(v, list):
+            return []
+        out = []
+        for item in v:
+            did = item.get("id") if isinstance(item, dict) else item
+            if did:
+                out.append(_FY_DOMAIN_ALIASES.get(str(did), str(did)))
+        return out
+
+    @field_validator("reply_text", mode="before")
+    @classmethod
+    def _reply(cls, v):
+        return "" if v is None else str(v)

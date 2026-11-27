@@ -76,11 +76,25 @@ class AgentState(TypedDict, total=False):
     facts: dict[str, Any]
     last_fact_turn: int  # 上次事实抽取时的轮次，用于累积窗口（避免漏抽中间轮）
 
-    # ---------- 会谈方案（protocol）----------
+    # ---------- 流派 A：会谈方案（protocol）----------
     # 阶段 id 由 backend/protocols/*.json 定义，不再受 CBTStage 枚举约束。
     cbt_stage: str
     stage_turns: int      # 当前阶段已停留轮数，供方案 max_turns / 条件决策使用
     protocol_id: str      # 本轮生效方案（写入轨迹，便于审计方案版本）
+
+    # ---------- 流派 B：fy 节点引擎 ----------
+    # 两套引擎的状态字段互不读写；旧的 CBT checkpoint 没有这些字段时全部按默认值。
+    school: str                       # cbt | fy，会话级，由 DB 决定
+    fy_node: str                      # 当前轮生成前选定的 N1–N7
+    fy_prev_node: str                 # 上一轮节点，用于回退与恢复
+    fy_node_turns: int                # 当前节点连续使用轮数，用于追问预算
+    fy_signals: Annotated[dict[str, Any], merge_dict]   # 本轮 fy_assess 信号
+    fy_route: dict[str, Any]          # 本轮路由原因与建议下一节点
+    fy_record: dict[str, Any]         # 跨轮记录：事实/假设/未知/已问维度/任务
+    fy_record_patch: dict[str, Any]   # 本轮新增记录，供 memory_writer 落库
+    fy_output: dict[str, Any]         # 本轮结构化输出，供轨迹与评测
+    pack_id: str                      # N6 正在执行的能力包
+    pack_step: int                    # N6 能力包步骤，支持暂停与恢复
 
     # ---------- 输出 ----------
     reply: str
@@ -129,7 +143,7 @@ SYSTEM_TEMPLATE = """你是一位温和、有边界感的心理健康陪伴者�
 - 一次只问一个问题，句子短，不用心理学术语堆砌。
 - 先共情确认，再推进。不要机械复述用户的话。
 - 若用户表达模糊，用开放式提问澄清，不要替用户下结论。
-- 若当前处于 CBT 会谈流程，请沿着当前阶段推进（阶段：{cbt_stage}）。
+- 若当前处于常规会谈流程，请按下方阶段 / 节点说明推进（状态：{cbt_stage}）。
 
 ## 会谈历史摘要（较早的对话）
 {rolling_summary}
@@ -170,10 +184,14 @@ def assemble_system(state: AgentState) -> str:
     level_name = ["none", "low", "moderate", "high", "imminent"][level]
     stage = state.get("cbt_stage", "none") or "none"
 
-    # 方案层只影响常规会谈：中/高风险分支不注入探索性的阶段目标，
+    # 两套常规引擎都只在低风险分支注入探索性内容；中/高风险分支不注入，
     # 避免与「危机时停止探索式提问」的红线冲突。
     if level >= 2:
         stage_desc = "（中/高风险分支，本轮不推进会谈阶段）"
+    elif state.get("school") == "fy":
+        # fy 的本轮节点在 fy_router 生成前决定，节点块由 fy_respond 追加；
+        # 此处只声明流派，避免把上一轮节点误注入到本轮 system prompt。
+        stage_desc = "流派 B（fy）：本轮节点在生成前由信号决定"
     else:
         p = active_protocol()
         st = (p.get("stages") or {}).get(stage) or {}

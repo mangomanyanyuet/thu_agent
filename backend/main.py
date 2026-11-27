@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -28,6 +29,7 @@ from schemas import (  # noqa: E402
     ProfileUpdate,
     ReviewRequest,
     ScaleSubmitRequest,
+    SchoolSwitchRequest,
     SimRunRequest,
     SimTurnRequest,
     RiskRulesPreviewRequest,
@@ -237,7 +239,7 @@ def chat(req: ChatRequest):
     import graph
     import storage
 
-    sid = req.session_id or graph.new_session(req.user_id)
+    sid = req.session_id or graph.new_session(req.user_id, school=req.school)
     if not storage.get_session(sid):
         raise HTTPException(404, "session 不存在")
 
@@ -256,7 +258,7 @@ def chat_stream(req: ChatRequest):
     import graph
     import storage
 
-    sid = req.session_id or graph.new_session(req.user_id)
+    sid = req.session_id or graph.new_session(req.user_id, school=req.school)
     if not storage.get_session(sid):
         raise HTTPException(404, "session 不存在")
 
@@ -321,6 +323,20 @@ def switch_protocol(req: ProtocolSwitchRequest, request: Request):
         return protocol.set_active(req.id)
     except Exception as exc:  # noqa: BLE001  方案文件异常一律转成 400
         raise HTTPException(400, f"切换失败：{exc}")
+
+
+@app.get(f"{settings.api_prefix}/fy/status")
+def get_fy_status():
+    """只读：流派 B 的配置状态与当前全局执行参数，便于切换前后核对。"""
+    import config
+    from fy import engine as fy_engine
+
+    return {
+        "schools": list(config.SCHOOLS),
+        "default_school": config.get_settings().default_school,
+        "config": fy_engine.config_status(),
+        "validation": fy_engine.validate_all(),
+    }
 
 
 # ------------------------------------------------------------------ 日记 / 心情（豆包式改版）
@@ -498,9 +514,27 @@ async def asr_transcribe(file: UploadFile = File(...), language: str = "zh"):
 
 
 @app.post(f"{settings.api_prefix}/sessions")
-def create_session(user_id: str, cbt_stage: str = "none"):
+def create_session(user_id: str, cbt_stage: str = "none",
+                   school: Literal["cbt", "fy"] | None = None):
     import graph
-    return {"session_id": graph.new_session(user_id, cbt_stage)}
+    return {"session_id": graph.new_session(user_id, cbt_stage, school)}
+
+
+@app.post(f"{settings.api_prefix}/sessions/{{session_id}}/school")
+def switch_session_school(session_id: str, req: SchoolSwitchRequest, user_id: str):
+    """切换已有会话的流派；只改指针，不重置两套引擎各自的状态。"""
+    import storage
+
+    sess = storage.get_session(session_id)
+    if not sess:
+        raise HTTPException(404, "session 不存在")
+    if sess.user_id != user_id:
+        raise HTTPException(403, "无权切换该会话")
+    updated = storage.set_session_school(session_id, req.school)
+    if not updated:
+        raise HTTPException(404, "session 不存在")
+    return {"session_id": session_id, "school": updated.school,
+            "cbt_stage": updated.cbt_stage}
 
 
 @app.get(f"{settings.api_prefix}/sessions/{{user_id}}")

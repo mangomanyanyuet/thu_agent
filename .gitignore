@@ -69,3 +69,4 @@ inference/*
 !.codebuddy/skills/**/*.md
 !docs/工作流编排说明.md
 !docs/会谈方案编排说明.md
+!docs/流派B运行说明.md

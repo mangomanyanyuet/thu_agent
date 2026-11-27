@@ -1,0 +1,18 @@
+{
+  "id": "fy_dimensions_v1",
+  "version": "1.0.0",
+  "note": "理解工具，不是量表；不自动形成分数或临床结论。",
+  "dimensions": [
+    { "id": "D01", "label": "情境与触发", "what": "发生了什么、何时何地、涉及谁", "question": "最近是哪件事让你最不想去学校？", "when": "事件背景影响支持方向时", "priority": 9, "safety_only": false },
+    { "id": "D02", "label": "主观感受", "what": "情绪、强度、最难受的部分", "question": "那一刻最明显的感觉是什么？", "when": "表达笼统或需要情绪支持时", "priority": 10, "safety_only": false },
+    { "id": "D03", "label": "想法与意义", "what": "当时的判断、担心、期待", "question": "你最担心那件事会变成什么样？", "when": "担忧与预期影响行为选择时", "priority": 8, "safety_only": false },
+    { "id": "D04", "label": "身体体验", "what": "紧张、疲惫及主观身体感觉", "question": "想到这件事时，身体会有什么感觉吗？", "when": "身体反应突出且用户愿意谈时", "priority": 5, "safety_only": false },
+    { "id": "D05", "label": "行为与应对", "what": "已经做过什么、是否回避、效果", "question": "你之前通常怎么应对？有一点点管用吗？", "when": "考虑支持方案前需了解既往尝试时", "priority": 6, "safety_only": false },
+    { "id": "D06", "label": "功能影响", "what": "上学、作息、关系、日常参与的影响", "question": "它最近对你的一天影响最大的是什么？", "when": "需要判断负担与现实可行性时", "priority": 7, "safety_only": false },
+    { "id": "D07", "label": "发生与变化", "what": "持续多久、频率、近期加重或减轻", "question": "这是最近才开始，还是已经有一阵子了？", "when": "变化会影响后续处理时", "priority": 4, "safety_only": false },
+    { "id": "D08", "label": "关系与环境", "what": "家庭、同伴、学校、现实限制", "question": "在学校有没有人能让你稍微安心一点？", "when": "环境因素可能是主要阻碍或资源时", "priority": 7, "safety_only": false },
+    { "id": "D09", "label": "资源与例外", "what": "有效方法、支持者、较好时刻", "question": "有没有哪一天稍微容易一些？那天有什么不同？", "when": "准备制定行动或寻找可行支持时", "priority": 8, "safety_only": false },
+    { "id": "D10", "label": "意愿与目标", "what": "想得到什么支持、可接受的步幅", "question": "这次聊完，你最希望有什么一点点变化？", "when": "进入支持之前", "priority": 9, "safety_only": false },
+    { "id": "D11", "label": "需核实风险", "what": "伤害、被伤害、当前安全及求助条件", "question": "由共用安全分支的审核话术负责，流派 B 不自行追问", "when": "出现安全线索时优先独立流程", "priority": 0, "safety_only": true }
+  ]
+}

@@ -15,12 +15,27 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
+# 常规会谈的两个独立引擎：A=protocol/CBT，B=信号驱动的 fy 节点引擎。
+SCHOOLS = ("cbt", "fy")
+
+
+def normalize_school(value: str | None, default: str = "cbt") -> str:
+    """把外部输入归一到合法流派；非法值回落到默认值（默认 CBT）。"""
+    v = (value or "").strip().lower()
+    return v if v in SCHOOLS else default
+
 
 class Settings(BaseSettings):
     # ---- 服务 ----
     app_name: str = "MindTrace Agent"
     api_prefix: str = "/api"
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
+
+    # ---- 常规会谈流派（全局执行参数，仅影响未显式指定的新会话）----
+    # MINDTRACE_DEFAULT_SCHOOL=cbt|fy；缺省、非法值都保持现有 CBT 模式。
+    default_school: str = normalize_school(os.getenv("MINDTRACE_DEFAULT_SCHOOL"), "cbt")
+    # FY_DIR 可指向独立配置目录，便于评测与多套方案共存。
+    fy_dir: str = os.getenv("FY_DIR", str(Path(__file__).resolve().parent / "fy"))
 
     # ---- 存储 ----
     # 用 sqlite:///path 或 postgresql://user:pwd@host/db

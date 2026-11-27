@@ -6,7 +6,9 @@
    entry ─┬─────┤                                    ├──► risk_gate ──┬─► crisis(高/危急)
           │     └─► context_builder ─► emotion ──────┘                │      └─► interrupt(等人审)
           │                                (模型通道)                  ├─► moderate(安全计划)
-          │                                                           └─► cbt(低/无)
+          │                                                           └─► school_gate(低/无)
+          │                                                                 ├─► cbt(流派 A)
+          │                                                                 └─► fy_assess ─► fy_router ─► fy_respond(流派 B)
           └──────────────────────────────────────────────────────────────────┴─► memory_writer ─► END
 
 要点：
@@ -15,13 +17,16 @@
 2. 三通道取并集，只升不降（reducer keep_max + gate 再次取 max）。
 3. high/imminent 走 crisis 节点并用 interrupt() 挂起等人工，绝不自动化闭环。
 4. checkpointer 持久化每一步，事故可回放（医疗合规刚需）。
+5. 常规分支才按会话流派二选一：流派 A 生成后决定下一阶段；
+   流派 B 先由代码定本轮节点再生成回复，安全分支不执行任何探索性节点。
 """
 from __future__ import annotations
 
 import uuid
 from typing import Any
 
-from config import get_settings
+from config import get_settings, normalize_school
+from fy import engine as fy_engine
 from graph_state import AgentState, assemble_system, context_budget_report
 from protocol import active_protocol, active_status, decide_next, stage_block, stage_label
 from langgraph.checkpoint.memory import MemorySaver
@@ -31,6 +36,8 @@ from models import (
     CBTStage,
     EmotionAssessment,
     ExtractedFacts,
+    FyAssessment,
+    FyOutput,
     MessageRow,
     RiskAssessment,
     RiskFlag,
@@ -49,8 +56,10 @@ from storage import (
     add_message,
     add_risk_flag,
     add_trace,
+    get_fy_record,
     get_session,
     latest_scale_score,
+    save_fy_record,
     list_daily_records,
     list_messages,
     list_risk_flags,
@@ -127,6 +136,32 @@ preferences(沟通偏好), personality_traits(人格特质), coping_style(应对
 # 会谈阶段的目标与话术由 backend/protocols/*.json 声明，见 protocol.stage_block()。
 # 这里不再硬编码 CBT 阶段提示词；CBT_NEXT / CBT_STAGE_GUIDE 仅作为内置回落基线保留。
 
+# 流派 B 的并行信号评估：只产出信号，不决定节点，也不输出用户回复。
+FY_ASSESS_SYS = """你是流派 B 的本轮信号评估器。只输出一个 JSON 对象，不输出其它文字。
+字段：user_intent(vent/understand/relief/solve/unclear), consent(true/false/null),
+refused, wants_end, info_sufficient, gap_value(0~1), burden(0~1),
+domain_ids(数组，元素为 {id,confidence,needs_verify}),
+hypothesis_response(confirmed/corrected/rejected/none), topic_changed,
+method_effective(true/false/null), goal_clear, repeated_worry,
+communication_difficulty, rationale。
+领域 id 限 school_avoidance/low_mood/anxiety/family_conflict/
+attention_executive/peer_relationship。
+只根据用户本轮表达和已给记录判断；不诊断、不贴标签、不推断没有说过的危险信息，
+也不决定咨询节点。"""
+
+_FY_REFUSAL_PATTERNS = ("别问了", "不要再问", "不想回答", "不想说", "先别问",
+                        "停一下", "停下来", "不想聊")
+_FY_END_PATTERNS = ("先到这", "结束吧", "今天就到这", "不想聊了", "先这样")
+
+
+def _session_school(session_id: str) -> str:
+    """会话流派以数据库为准；旧会话、非法值和缺失记录一律回落 CBT。"""
+    sess = get_session(session_id)
+    default = get_settings().default_school
+    if sess is None:
+        return normalize_school(default, "cbt")
+    return normalize_school(getattr(sess, "school", ""), default)
+
 
 def _llm_messages(state: AgentState, n: int | None = None) -> list[dict[str, str]]:
     """取最近 n 轮对话给 LLM（滑动窗口）。"""
@@ -164,7 +199,9 @@ def entry_node(state: AgentState) -> dict[str, Any]:
     daily_ctx, inconsistent = load_daily_context(uid)
     trend = build_risk_trend(uid)
 
-    return {
+    sid = state.get("session_id", "")
+    school = _session_school(sid)
+    out: dict[str, Any] = {
         "profile_snapshot": render_profile(profile),
         "scale_trend": build_scale_trend(uid),
         "daily_summary": daily_ctx,
@@ -174,7 +211,16 @@ def entry_node(state: AgentState) -> dict[str, Any]:
         "risk_context": load_risk_context(uid),
         "cbt_stage": state.get("cbt_stage") or CBTStage.none.value,
         "risk_level": state.get("risk_level", 0),
+        "school": school,
     }
+    if school == "fy":
+        # 只在首次进入流派 B 时补初值；后续轮次必须保留 router 写入的跨轮节点。
+        if not state.get("fy_node"):
+            out["fy_node"] = str(fy_engine.load_bundle()["nodes_cfg"].get("entry") or "N1")
+        if not state.get("fy_record"):
+            row = get_fy_record(sid)
+            out["fy_record"] = row.record if row else fy_engine.empty_record()
+    return out
 
 
 def risk_detector_node(state: AgentState) -> dict[str, Any]:
@@ -318,12 +364,14 @@ def risk_gate(state: AgentState) -> str:
     level = final_level(state)
     dst = rr.route(rr.active_config(), level)
 
+    node_dst = {"crisis": "crisis", "moderate": "moderate",
+                "cbt": "school_gate"}[dst]
     tracer.transition(
-        state["session_id"], state.get("turn", -1), "persist_flags", dst,
+        state["session_id"], state.get("turn", -1), "persist_flags", node_dst,
         condition=f"final_level={level}",
         reason={"crisis": "high 及以上，转危机协议并挂起等人工",
-                "moderate": "中度，CBT + 安全计划 + 热线",
-                "cbt": "低/无风险，常规 CBT 会谈"}[dst],
+                "moderate": "中度，安全计划 + 热线（不推进任何会谈节点）",
+                "cbt": "低/无风险，进入常规会谈引擎（按会话流派分流）"}[dst],
     )
     return dst
 
@@ -627,6 +675,219 @@ def cbt_node(state: AgentState) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------------------------ 流派 B：fy
+def _fy_hard_signals(text: str) -> tuple[bool, bool]:
+    """拒绝/结束的确定性硬规则，生成前生效，不完全依赖模型判断。"""
+    t = text or ""
+    return (any(p in t for p in _FY_REFUSAL_PATTERNS),
+            any(p in t for p in _FY_END_PATTERNS))
+
+
+def fy_assess_node(state: AgentState) -> dict[str, Any]:
+    """仅流派 B 的条件并行节点：产出本轮信号，不生成回复、不决定节点。
+
+    CBT 会话短路返回，零额外模型调用；返回 school 用于触发汇聚边。
+    """
+    school = state.get("school") or _session_school(state.get("session_id", ""))
+    if school != "fy":
+        return {"school": school}
+
+    from llm import structured
+
+    text = _last_user_text(state)
+    rec = fy_engine.normalize_record(state.get("fy_record"))
+    facts = [f"{f.get('dimension', '')}:{f.get('text', '')}"
+             for f in rec["confirmed_facts"][-5:] if isinstance(f, dict)]
+    asked = [f"{a.get('dimension', '')}@{a.get('turn', '')}"
+             for a in rec["asked_dims"][-5:] if isinstance(a, dict)]
+    user_prompt = (
+        f"当前节点：{state.get('fy_node', '')}\n"
+        f"已确认事实：{'；'.join(facts) or '无'}\n"
+        f"近期已问维度：{'；'.join(asked) or '无'}\n"
+        f"能力包：{state.get('pack_id', '') or '无'}，步骤 {state.get('pack_step', 0)}\n"
+        f"用户本轮表达：{text}"
+    )
+    try:
+        assessment = structured(FyAssessment, FY_ASSESS_SYS, user_prompt,
+                                thinking=False)
+    except Exception:  # noqa: BLE001  评估失败时用保守信号，不臆测
+        assessment = FyAssessment()
+
+    sig = assessment.model_dump()
+    refused, wants_end = _fy_hard_signals(text)
+    if refused:
+        sig.update({"refused": True, "wants_end": wants_end, "consent": False,
+                    "info_sufficient": True, "gap_value": 0.0,
+                    "user_intent": "vent"})
+    elif wants_end:
+        sig["wants_end"] = True
+    emo = state.get("emotion") or {}
+    sig.update({
+        "emotion_intensity": emo.get("intensity", 0),
+        "emotion_valence": emo.get("valence", 0),
+        "emotion_arousal": emo.get("arousal", 0),
+        "risk_level": final_level(state),
+        "turn": state.get("turn", -1),
+        "fy_node_turns": int(state.get("fy_node_turns") or 0),
+    })
+    return {"fy_signals": sig}
+
+
+def school_gate_node(state: AgentState) -> dict[str, Any]:
+    """常规出口的占位节点：让条件边能按会话流派选择引擎。"""
+    return {}
+
+
+def school_gate(state: AgentState) -> str:
+    school = state.get("school") or _session_school(state.get("session_id", ""))
+    dst = "fy" if school == "fy" else "cbt"
+    import tracer
+
+    tracer.transition(
+        state.get("session_id", ""), state.get("turn", -1),
+        "school_gate", dst, condition=f"school={school}",
+        reason="会话选择流派 B 节点引擎" if dst == "fy" else "会话保持流派 A 方案引擎",
+    )
+    return dst
+
+
+def fy_router_node(state: AgentState) -> dict[str, Any]:
+    """生成前决策：纯代码确定本轮节点，硬规则优先于节点配置。"""
+    import tracer
+
+    sig = fy_engine.normalize_signals(
+        state.get("fy_signals"), emotion=state.get("emotion"),
+        risk_level=final_level(state), turn=state.get("turn", -1),
+        node_turns=int(state.get("fy_node_turns") or 0),
+    )
+    prev = str(state.get("fy_node") or "")
+    route = fy_engine.route(prev, sig, state.get("fy_record"),
+                            str(state.get("pack_id") or ""))
+    node = route["node"]
+    # 打上本轮轮次：安全分支不写 fy_route，API 据此区分"本轮真跑过节点"
+    # 与 checkpoint 里残留的上一轮路由，避免把旧节点当成新节点回传。
+    route["turn"] = int(sig["turn"])
+    turns = int(state.get("fy_node_turns") or 0) + 1 if node == prev else 1
+    tracer.log(
+        "fy.node", f"节点 {prev or '入口'} → {node}（{route['reason']}）",
+        session_id=state.get("session_id", ""), turn=sig["turn"], school="fy",
+        **{"from": prev, "to": node},
+        next_hint=route["next_hint"], reason=route["reason"],
+        config_version=route["config_version"],
+    )
+    return {
+        "fy_node": node, "fy_prev_node": prev, "fy_node_turns": turns,
+        "fy_route": route, "fy_signals": sig,
+    }
+
+
+def fy_respond_node(state: AgentState) -> dict[str, Any]:
+    """按本轮节点选一个维度/能力包，用一次结构化调用产出回复与记忆增量。"""
+    import tracer
+    from llm import complete, sanitize_reply, structured
+
+    text = _last_user_text(state)
+    turn = int(state.get("turn", -1))
+    route = state.get("fy_route") or fy_engine.route(
+        str(state.get("fy_node") or ""),
+        fy_engine.normalize_signals(state.get("fy_signals"),
+                                    emotion=state.get("emotion"),
+                                    risk_level=final_level(state),
+                                    turn=turn,
+                                    node_turns=int(state.get("fy_node_turns") or 0)),
+        state.get("fy_record"), str(state.get("pack_id") or ""),
+    )
+    sig = fy_engine.normalize_signals(route.get("signals") or state.get("fy_signals"),
+                                      emotion=state.get("emotion"),
+                                      risk_level=final_level(state),
+                                      turn=turn,
+                                      node_turns=int(state.get("fy_node_turns") or 0))
+    node = route["node"]
+    record = fy_engine.normalize_record(state.get("fy_record"))
+    dimension = fy_engine.select_dimension(node, sig, record)
+    pack = fy_engine.select_pack(node, sig, record,
+                                 str(state.get("pack_id") or ""))
+    block = fy_engine.node_block(route, dimension, pack, record)
+    system = state["assembled_system"] + "\n" + block
+    user_prompt = (
+        "请只按节点块的要求生成一次回复，并同时填写结构化字段。\n"
+        f"上一节点：{route.get('prev_node', '')}\n"
+        f"用户本轮表达：{text}"
+    )
+
+    try:
+        out = structured(FyOutput, system, user_prompt, thinking=False)
+    except Exception:  # noqa: BLE001  结构化失败时只生成纯文本，不编造字段
+        reply = complete(system, _llm_messages(state)) or safe_fallback_reply(0)
+        out = FyOutput(current_node=node, next_node=node, reply_text=reply,
+                       selected_action="empathy",
+                       reason_code="structured_fallback")
+    reply = sanitize_reply(out.reply_text)
+    if not reply:
+        reply = complete(system, _llm_messages(state)) or safe_fallback_reply(0)
+    reply = sanitize_reply(reply)
+
+    patch = dict(out.memory_patch or {})
+    meta = dict(patch.get("meta") or {})
+    meta["last_node"] = node
+    if node == "N3" and dimension and not patch.get("asked_dims"):
+        patch["asked_dims"] = [{"dimension": dimension["id"],
+                                "question": dimension.get("question", ""),
+                                "confirmed": False}]
+    if node == "N4" and not patch.get("hypotheses") and text:
+        patch["hypotheses"] = [{"text": f"暂时理解：{text}",
+                                "status": "pending", "dimension": ""}]
+    if node == "N5":
+        meta["last_offered_packs"] = fy_engine.allowed_packs(sig)
+    if node == "N6" and pack:
+        step = max(1, int(out.pack_step or (int(state.get("pack_step") or 0) + 1)))
+        if not patch.get("tasks"):
+            patch["tasks"] = [{"pack_id": pack["id"], "step": step,
+                               "status": "active"}]
+        meta.update({"last_pack_id": pack["id"], "last_pack_step": step})
+    if node == "N7":
+        if not patch.get("feedback") and text:
+            patch["feedback"] = [{"text": text, "kind": "subjective_experience"}]
+        meta["wrapup_done"] = True
+    patch["meta"] = meta
+
+    record2, clean_patch = fy_engine.apply_memory_patch(record, patch, text, turn)
+    record2["meta"]["last_node"] = node
+    pack_id = str(state.get("pack_id") or "")
+    pack_step = int(state.get("pack_step") or 0)
+    if node == "N6" and pack:
+        pack_id = str(pack["id"])
+        pack_step = int(meta.get("last_pack_step") or (pack_step + 1))
+    if node == "N7" and record2["meta"].get("wrapup_done"):
+        pack_id, pack_step = "", 0
+
+    action = fy_engine.selected_action(node, route)
+    fy_output = out.model_dump()
+    fy_output.update({
+        "current_node": node, "next_node": route["next_hint"],
+        "reason_code": route["reason"], "selected_action": action,
+        "selected_dimension": dimension["id"] if dimension else "",
+        "question": dimension.get("question", "") if dimension else out.question,
+        "reply_text": reply, "memory_patch": clean_patch,
+        "safety_route": "normal",
+        "pack_id": pack_id, "pack_step": pack_step,
+    })
+    tracer.log(
+        "fy.output", f"节点 {node}：{action}",
+        session_id=state.get("session_id", ""), turn=turn, school="fy",
+        node=node, selected_action=action,
+        selected_dimension=fy_output["selected_dimension"],
+        pack_id=pack_id, pack_step=pack_step,
+        memory_added=sum(len(v) for v in clean_patch.values() if isinstance(v, list)),
+    )
+    return {
+        "reply": reply, "crisis_mode": False,
+        "fy_output": fy_output, "fy_record": record2,
+        "fy_record_patch": clean_patch,
+        "pack_id": pack_id, "pack_step": pack_step,
+    }
+
+
 def _user_texts(msgs: list) -> list[str]:
     """从 messages 里取出用户说的话。
 
@@ -713,6 +974,17 @@ def memory_writer_node(state: AgentState) -> dict[str, Any]:
     sess.interrupted = bool(state.get("crisis_mode"))
     upsert_session(sess)
 
+    # 4.5) 流派 B 的跨轮记录：checkpoint 之外再留一份可查询副本。
+    # 两套引擎状态互不覆盖；CBT 会话或安全分支没有新记录时什么都不写。
+    if state.get("school") == "fy" and state.get("fy_record"):
+        try:
+            save_fy_record(
+                sid, fy_engine.normalize_record(state.get("fy_record")),
+                version=str((state.get("fy_route") or {}).get("config_version") or ""),
+            )
+        except Exception:  # noqa: BLE001  副本写失败不能影响本轮流程状态
+            pass
+
     # 5) 审计 trace
     add_trace(sid, "turn", str(state.get("context_stats", {}))[:500],
               (state.get("reply", ""))[:500])
@@ -747,7 +1019,11 @@ def build_graph():
     g.add_node("crisis", crisis_node)
     g.add_node("human_review", human_review_node)
     g.add_node("moderate", moderate_node)
+    g.add_node("school_gate", school_gate_node)
     g.add_node("cbt", cbt_node)
+    g.add_node("fy_assess", fy_assess_node)
+    g.add_node("fy_router", fy_router_node)
+    g.add_node("fy_respond", fy_respond_node)
     g.add_node("memory_writer", memory_writer_node)
 
     g.set_entry_point("entry")
@@ -757,16 +1033,27 @@ def build_graph():
     g.add_edge("risk_detector", "persist_flags")
     g.add_edge("context_builder", "persist_flags")
 
+    # 安全分支（crisis / moderate）完全绕开两套常规引擎，红线不变；
+    # 只有低/无风险才进入 school_gate 按会话流派分流。
     g.add_conditional_edges(
         "persist_flags",
         risk_gate,
-        {"crisis": "crisis", "moderate": "moderate", "cbt": "cbt"},
+        {"crisis": "crisis", "moderate": "moderate", "cbt": "school_gate"},
     )
+    g.add_conditional_edges(
+        "school_gate", school_gate,
+        {"cbt": "cbt", "fy": "fy_assess"},
+    )
+    # 流派 B：先评估信号 → 生成前定节点 → 再生成回复，本轮即生效。
+    g.add_edge("fy_assess", "fy_router")
+    g.add_edge("fy_router", "fy_respond")
+
     # 危机路径：生成危机话术后必须过人工
     g.add_edge("crisis", "human_review")
     g.add_edge("human_review", "memory_writer")
     g.add_edge("moderate", "memory_writer")
     g.add_edge("cbt", "memory_writer")
+    g.add_edge("fy_respond", "memory_writer")
     g.add_edge("memory_writer", END)
     return g
 
@@ -797,10 +1084,18 @@ def get_app():
     return _app
 
 
-def new_session(user_id: str, cbt_stage: str = "none") -> str:
+def new_session(user_id: str, cbt_stage: str = "none",
+                school: str | None = None) -> str:
+    """新建会话。优先级：显式参数 > 全局执行参数 > 默认 CBT。
+
+    已有会话的流派一律以数据库为准（entry_node 每轮重读），
+    不接受单轮请求临时切换，避免同一会话的状态走错引擎。
+    """
+    chosen = normalize_school(
+        school, normalize_school(get_settings().default_school, "cbt"))
     sid = f"ses_{uuid.uuid4().hex[:12]}"
     upsert_session(SessionRow(id=sid, user_id=user_id, started_at=now_iso(),
-                              cbt_stage=cbt_stage))
+                              cbt_stage=cbt_stage, school=chosen))
     return sid
 
 
@@ -865,10 +1160,36 @@ def run_turn(user_id: str, session_id: str, user_text: str,
                     degraded=was_degraded())
 
     # 方案元数据随每轮返回：SSE 的 meta 与小程序同步接口都自动带上，
-    # 前端不必为新阶段 id 再维护一份硬编码中文标签。
+    # 前端不必为新阶段 id 或 fy 节点 id 再维护一份硬编码中文标签。
     p = active_protocol()
     status = active_status()
     current_stage = out.get("cbt_stage", "")
+
+    school = normalize_school(
+        out.get("school") or (getattr(prev_sess, "school", "") if prev_sess else ""),
+        get_settings().default_school,
+    )
+    fy_route = out.get("fy_route") or {}
+    # 只有本轮真正经过 fy_router 才回传节点元数据。安全分支会沿用上一轮
+    # checkpoint 的 fy_route，但轮次号是旧的，不能当成新节点上报给前端。
+    fy_this_turn = school == "fy" and fy_route.get("turn") == turn_no
+    fy_out = (out.get("fy_output") or {}) if fy_this_turn else {}
+    fy_signals = (out.get("fy_signals") or {}) if fy_this_turn else {}
+    fy_node = str(out.get("fy_node") or "") if fy_this_turn else ""
+    fy_label = fy_engine.node_label(fy_node) if fy_node else ""
+
+    if school == "fy":
+        fy_cfg = fy_engine.config_status()
+        stage_label_text = fy_label or "（安全分支，本轮不推进节点）"
+        protocol_id_out = str(fy_cfg.get("id") or "fy")
+        protocol_name = f"流派 B · {protocol_id_out}"
+        protocol_fallback = not bool(fy_cfg.get("valid", True))
+    else:
+        fy_cfg = {}
+        stage_label_text = stage_label(p, current_stage) if current_stage else ""
+        protocol_id_out = p["id"]
+        protocol_name = p["name"]
+        protocol_fallback = bool(status.get("fallback"))
 
     return {
         "latency_ms": latency_ms,
@@ -886,10 +1207,32 @@ def run_turn(user_id: str, session_id: str, user_text: str,
         },
         "emotion": out.get("emotion", {}),
         "cbt_stage": current_stage,
-        "stage_label": stage_label(p, current_stage) if current_stage else "",
-        "protocol_id": p["id"],
-        "protocol_name": p["name"],
-        "protocol_fallback": bool(status.get("fallback")),
+        "stage_label": stage_label_text,
+        "protocol_id": protocol_id_out,
+        "protocol_name": protocol_name,
+        "protocol_fallback": protocol_fallback,
+        "school": school,
+        "school_label": ("流派 B（信号驱动节点）" if school == "fy"
+                         else "流派 A（声明式方案）"),
+        "fy_node": fy_node,
+        "node_label": fy_label,
+        "fy_prev_node": str(out.get("fy_prev_node") or "") if fy_this_turn else "",
+        "fy_next_node": str(fy_route.get("next_hint") or "") if fy_this_turn else "",
+        "node_reason": str(fy_route.get("reason") or "") if fy_this_turn else "",
+        "selected_action": str(fy_out.get("selected_action") or ""),
+        "selected_dimension": str(fy_out.get("selected_dimension") or ""),
+        "question": str(fy_out.get("question") or ""),
+        "domain_ids": fy_signals.get("domain_ids") or [],
+        "offered_packs": (fy_engine.allowed_packs(fy_route.get("signals"))
+                          if fy_this_turn else []),
+        "pack_id": str(out.get("pack_id") or "") if fy_this_turn else "",
+        "pack_step": int(out.get("pack_step") or 0) if fy_this_turn else 0,
+        "fy_config": ({
+            "id": fy_cfg.get("id", ""), "version": fy_cfg.get("version", ""),
+            "valid": bool(fy_cfg.get("valid", True)),
+            "config_dir": fy_cfg.get("config_dir", ""),
+        } if school == "fy" else {}),
+        "fy_output": fy_out,
         "crisis_mode": out.get("crisis_mode", False),
         "hotlines": out.get("hotlines", []),
         "context_stats": out.get("context_stats", {}),

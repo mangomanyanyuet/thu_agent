@@ -1,0 +1,18 @@
+{
+  "id": "listen_empathy",
+  "label": "倾听共情",
+  "version": "1.0.0",
+  "goal": "让用户被听见，不急于分析、追问或安排行动。",
+  "trigger": { "user_intent": ["vent", "unclear"], "wants_end": false },
+  "required_inputs": ["用户本轮表达", "当前情绪强度"],
+  "allowed_actions": ["反映感受", "邀请继续说", "说明可以先到这里"],
+  "steps": [
+    "用用户自己的词简短反映感受",
+    "留出空间，不追加第二个问题",
+    "若用户表示不想继续，明确尊重"
+  ],
+  "outputs": ["reply_text", "feedback"],
+  "stop_switch": { "on": ["拒绝", "希望结束", "安全线索"], "to": "N7_or_safety" },
+  "failure_fallback": "回到基础倾听，不编造新步骤",
+  "acceptance": ["一轮最多一个主问题", "不强行分析成因", "不安排练习"]
+}

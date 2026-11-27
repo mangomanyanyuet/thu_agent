@@ -1,0 +1,18 @@
+{
+  "id": "communication_support",
+  "label": "沟通与现实求助",
+  "version": "1.0.0",
+  "goal": "在人际或亲子沟通困难时，准备表达方式与现实求助路径。",
+  "trigger": { "communication_difficulty": true, "domain_ids": ["family_conflict", "peer_relationship"] },
+  "required_inputs": ["目标对象", "用户愿意沟通", "现实限制", "可用支持者"],
+  "allowed_actions": ["明确目标对象", "准备一句可说的话", "讨论可求助的人"],
+  "steps": [
+    "确认用户希望沟通的对象与边界",
+    "邀请用户用一句话表达最想被理解的内容",
+    "询问身边是否有愿意支持的人"
+  ],
+  "outputs": ["reply_text", "tasks", "feedback"],
+  "stop_switch": { "on": ["拒绝联系", "负担升高", "安全线索"], "to": "N5_or_safety" },
+  "failure_fallback": "回退倾听，不承诺代为联系未接通的支持者",
+  "acceptance": ["不承诺代为联系", "不迫使用户沟通", "不把关系困难归因成诊断"]
+}

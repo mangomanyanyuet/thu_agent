@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -36,11 +36,14 @@ class MiniChatRequest(BaseModel):
     session_id: str | None = None
     text: str = Field(min_length=1, max_length=4000)
     voice: VoiceMeta | None = None
+    # 仅在会话需要自愈重建时生效；已有会话仍以其持久化的 school 为准。
+    school: Literal["cbt", "fy"] | None = None
 
 
 class MiniSessionRequest(BaseModel):
     user_id: str
     cbt_stage: str = "none"
+    school: Literal["cbt", "fy"] | None = None
 
 
 class ScaleSubmitMini(BaseModel):
@@ -49,14 +52,18 @@ class ScaleSubmitMini(BaseModel):
     item_scores: list[int]
 
 
-def _ensure_session(user_id: str, session_id: str | None) -> str:
-    """会话自愈：不存在就重建，避免小程序端拿到 404 后对话中断。"""
+def _ensure_session(user_id: str, session_id: str | None,
+                    school: Literal["cbt", "fy"] | None = None) -> str:
+    """会话自愈：不存在就重建，避免小程序端拿到 404 后对话中断。
+
+    重建时才使用 school 参数；已有会话不因客户端请求临时改流派。
+    """
     import graph
     import storage
 
     if session_id and storage.get_session(session_id):
         return session_id
-    return graph.new_session(user_id)
+    return graph.new_session(user_id, school=school)
 
 
 # ------------------------------------------------------------------ 首屏配置
@@ -90,7 +97,7 @@ def bootstrap(user_id: str = "demo_user") -> dict[str, Any]:
 def create_session(req: MiniSessionRequest) -> dict[str, Any]:
     import graph
 
-    return {"session_id": graph.new_session(req.user_id, req.cbt_stage)}
+    return {"session_id": graph.new_session(req.user_id, req.cbt_stage, req.school)}
 
 
 @router.post("/chat")
@@ -104,7 +111,7 @@ def chat(req: MiniChatRequest) -> dict[str, Any]:
     """
     import graph
 
-    sid = _ensure_session(req.user_id, req.session_id)
+    sid = _ensure_session(req.user_id, req.session_id, req.school)
     t0 = time.monotonic()
     try:
         result = graph.run_turn(

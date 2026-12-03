@@ -260,7 +260,7 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
                 <strong>{live.protocol_name || '默认方案'}</strong>
               </div>
               <div className="kv">
-                <span>{live.school === 'fy' ? '本轮节点' : '会谈阶段'}</span>
+                <span>{live.school === 'fy' ? 'FY 阶段' : 'CBT 阶段'}</span>
                 <strong>{live.stage_label || live.node_label || STAGE_LABEL[live.cbt_stage] || live.cbt_stage || '-'}</strong>
               </div>
               <div className="kv">
@@ -273,7 +273,7 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
 
         {live?.channels && (
           <div className="card">
-            <h3>三通道检测（取并集升级）</h3>
+            <h3>风险四通道检测（取最大值 · 只升不降）</h3>
             {Object.entries(live.channels).map(([k, v]) => {
               const lvl = ['none', 'low', 'moderate', 'high', 'imminent'][v?.level ?? 0]
               const meta = RISK_META[lvl]

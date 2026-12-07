@@ -112,8 +112,14 @@ export const api = {
     req('/sim/turn', { method: 'POST', body: JSON.stringify(payload) }),
   simRun: (payload) =>
     req('/sim/run', { method: 'POST', body: JSON.stringify(payload) }),
-  createSession: (userId) =>
-    req(`/sessions?user_id=${encodeURIComponent(userId)}`, { method: 'POST' }),
+  createSession: (userId, school) =>
+    req(`/sessions?user_id=${encodeURIComponent(userId)}${school ? `&school=${encodeURIComponent(school)}` : ''}`,
+      { method: 'POST' }),
+  switchSessionSchool: (sessionId, school, userId) =>
+    req(`/sessions/${encodeURIComponent(sessionId)}/school?user_id=${encodeURIComponent(userId)}`, {
+      method: 'POST',
+      body: JSON.stringify({ school }),
+    }),
   listSessions: (userId) => req(`/sessions/${encodeURIComponent(userId)}`),
   messages: (sid) => req(`/messages/${sid}`),
   overview: (userId) => req(`/overview/${encodeURIComponent(userId)}`),
@@ -134,6 +140,7 @@ export const api = {
       { method: 'POST' }),
   traces: (sid) => req(`/traces/${sid}`),
   protocol: () => req('/protocol'),
+  fyStatus: () => req('/fy/status'),
 
   // ---- 风险规则配置（P0：上传/试跑/发布，医生在审核台操作）----
   riskRulesOverview: () => req('/risk-rules'),

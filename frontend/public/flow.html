@@ -202,7 +202,43 @@ const PANES = [
     wrapup --> affect_labeling : 下一轮`
   },
   {
-    id:'risk', tab:'⑤ 风险三通道',
+    id:'fy', tab:'⑤ FY 节点',
+    title:'FY 会谈节点流转（流派 B · 信号驱动）',
+    desc:'节点库取自 <code>backend/fy/nodes.json</code>（N1–N7、能力包）；运行链取自 <code>backend/graph.py</code>。<code>fy_router</code> 以纯代码按本轮信号定节点，<code>fy_respond</code> 追加节点块后一次结构化调用生成回复，本轮即生效。',
+    code:`flowchart TB
+    EN["entry"] --> RD["risk_detector<br/>规则 / 量表 / 多模态"]
+    EN --> CB["context_builder<br/>情绪 / 模型风险"]
+    RD --> PF["persist_flags<br/>取最大值 · 只升不降"]
+    CB --> PF
+    PF -->|"high / imminent"| CR["crisis → human_review"]
+    PF -->|"moderate"| MO["moderate 安全计划"]
+    PF -->|"none / low"| SG{"school_gate<br/>按会话流派"}
+    SG -->|"cbt"| CA["cbt 流派 A"]
+    SG -->|"fy"| FA["fy_assess 产出本轮信号"]
+    FA --> FR["fy_router 纯代码定节点"]
+    FR --> NODES["fy_v1 节点库 N1–N7<br/>诉求理解 → 初步聚焦 → 选择性追问<br/>→ 理解核实 → 支持方向 → 支持执行 → 反馈收束"]
+    NODES --> FO["fy_respond<br/>节点块 + 一次结构化调用"]
+    CR --> MW["memory_writer"]
+    MO --> MW
+    CA --> MW
+    FO --> MW
+    MW --> FIN(["END"])
+    style SG fill:#e8f0ec,stroke:#6b8e7f
+    style CR fill:#fbeae7,stroke:#c2604f
+    style FO fill:#fbeae7,stroke:#c2604f`,
+    extra:`<table><tr><th>节点</th><th>目标</th><th>默认去向</th></tr>
+    <tr><td><code>N1 诉求理解</code></td><td>判断此刻想被倾听、被理解、缓解还是想办法</td><td>N2</td></tr>
+    <tr><td><code>N2 初步聚焦</code></td><td>明确议题、情境与最急切的困扰</td><td>N3</td></tr>
+    <tr><td><code>N3 选择性追问</code></td><td>只补一个高价值信息缺口，一轮最多一个主问题</td><td>N4</td></tr>
+    <tr><td><code>N4 理解核实</code></td><td>形成可修订的暂时理解并邀请纠正</td><td>N5</td></tr>
+    <tr><td><code>N5 支持方向</code></td><td>给出有限能力包选项并征求同意</td><td>N6</td></tr>
+    <tr><td><code>N6 支持执行</code></td><td>一次推进能力包的一个步骤</td><td>N7</td></tr>
+    <tr><td><code>N7 反馈收束</code></td><td>问主观感受、带走一点，下轮可重启</td><td>N1</td></tr></table>
+    <div class="err"><b>安全分支绕开本引擎</b>：<code>crisis</code> / <code>moderate</code> 从 <code>persist_flags</code> 直接分出，不经过 <code>school_gate</code>。此时 <code>fy_node</code> 不上报，本轮不写 <code>fy.node</code>；<code>D11</code> 标为 <code>safety_only</code>，FY 节点不得自行追问。</div>
+    <div class="note">会话级流派由 <code>session.school</code> 决定，可在聊天页右侧「会谈流派」直接切换；全局默认值只是新建会话的初始选择。</div>`
+  },
+  {
+    id:'risk', tab:'⑥ 风险三通道',
     title:'风险判定：四通道并集，只升不降',
     desc:'宁误报不漏报 —— 漏报是红线缺陷，误报只是多问一句。',
     code:`flowchart TB
@@ -228,7 +264,7 @@ const PANES = [
     ② <code>face_emotion</code> 归一化除以"命中个数"而非"权重总和"，导致规则多、命中全的类别被稀释（明显低落被判成焦虑）。</div>`
   },
   {
-    id:'fallback', tab:'⑥ 降级与兜底',
+    id:'fallback', tab:'⑦ 降级与兜底',
     title:'降级与兜底（红线）',
     desc:'模型不可用时按风险等级给不同兜底 —— <b>危机分支绝不用 CBT 台词兜底</b>。',
     code:`flowchart TB

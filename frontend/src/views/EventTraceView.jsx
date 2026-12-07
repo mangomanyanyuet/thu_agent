@@ -22,6 +22,9 @@ const KIND_STYLE = {
   'phase.transition': { color: '#5b7fa6', bg: '#e7eef5', label: '相位' },
   'cbt.stage': { color: '#7a6ba8', bg: '#eeebf5', label: '会谈阶段' },
   'protocol.decision': { color: '#7a6ba8', bg: '#eeebf5', label: '方案决策' },
+  'fy.node': { color: '#5f8a86', bg: '#e4f0ee', label: 'fy 节点' },
+  'fy.output': { color: '#5f8a86', bg: '#dceae7', label: 'fy 输出' },
+  'school.switch': { color: '#5b7fa6', bg: '#e7eef5', label: '流派切换' },
   'context.assembled': { color: '#6b665f', bg: '#f2efe9', label: '上下文' },
   'memory.write': { color: '#6b665f', bg: '#f2efe9', label: '记忆' },
   'session.finalize': { color: '#6b8e7f', bg: '#dbe9e2', label: '会话收尾' },
@@ -35,6 +38,8 @@ const FILTERS = [
   { key: 'phase', label: '相位' },
   { key: 'cbt', label: '阶段' },
   { key: 'protocol.decision', label: '会谈方案' },
+  { key: 'fy', label: '流派 B' },
+  { key: 'school.switch', label: '流派切换' },
 ]
 
 function EventRow({ e }) {

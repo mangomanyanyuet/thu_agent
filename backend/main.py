@@ -524,15 +524,24 @@ def create_session(user_id: str, cbt_stage: str = "none",
 def switch_session_school(session_id: str, req: SchoolSwitchRequest, user_id: str):
     """切换已有会话的流派；只改指针，不重置两套引擎各自的状态。"""
     import storage
+    import tracer
 
     sess = storage.get_session(session_id)
     if not sess:
         raise HTTPException(404, "session 不存在")
     if sess.user_id != user_id:
         raise HTTPException(403, "无权切换该会话")
+    old_school = getattr(sess, "school", "cbt") or "cbt"
     updated = storage.set_session_school(session_id, req.school)
     if not updated:
         raise HTTPException(404, "session 不存在")
+    # 前端按最近一次切换事件截断阶段轨迹，避免同一会话反复切换时
+    # 把上一流派的旧事件当成当前进度。
+    tracer.log(
+        "school.switch", f"会谈流派 {old_school} → {req.school}",
+        session_id=session_id, user_id=user_id,
+        **{"from": old_school, "to": req.school},
+    )
     return {"session_id": session_id, "school": updated.school,
             "cbt_stage": updated.cbt_stage}
 

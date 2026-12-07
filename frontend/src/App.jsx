@@ -77,12 +77,17 @@ export default function App() {
 
   useEffect(() => { refreshOverview() }, [refreshOverview])
 
-  const ensureSession = useCallback(async () => {
+  const ensureSession = useCallback(async (school) => {
     if (sessionId) return sessionId
     if (creatingRef.current) return creatingRef.current
     creatingRef.current = (async () => {
       try {
-        const { session_id: sid } = await api.createSession(userId)
+        // 显式传入优先；否则沿用用户在聊天页选过的流派（仅影响新建会话）。
+        let preferred = school
+        if (!preferred) {
+          try { preferred = localStorage.getItem('mt_school') || undefined } catch { preferred = undefined }
+        }
+        const { session_id: sid } = await api.createSession(userId, preferred)
         setSessionId(sid); refreshOverview(); return sid
       } finally { creatingRef.current = null }
     })()
@@ -112,7 +117,7 @@ export default function App() {
   const risk = RISK_META[latestRisk] || RISK_META.none
 
   const childProps = {
-    userId, sessionId, ensureSession, overview,
+    userId, sessionId, ensureSession, overview, sessions,
     refresh: refreshOverview, onRisk: setLiveRisk,
   }
 

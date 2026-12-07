@@ -3,7 +3,7 @@ import { api, streamChat } from '../api.js'
 import { EMOTION_META, RISK_META, STAGE_LABEL } from '../theme.js'
 import WorkflowProgress from './WorkflowProgress.jsx'
 
-export default function ChatView({ userId, sessionId, ensureSession, refresh, onRisk, initial }) {
+export default function ChatView({ userId, sessionId, sessions = [], ensureSession, refresh, onRisk, initial }) {
   const streamingRef = useRef(false) // 流式输出中：禁止历史快照覆盖本地气泡
   const seededRef = useRef(null)     // 已自动发过的首句 key（StrictMode 下防重复）
   const [messages, setMessages] = useState([])
@@ -15,7 +15,20 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
   const [err, setErr] = useState('')
   const [workflowProtocol, setWorkflowProtocol] = useState(null)
   const [workflowEvents, setWorkflowEvents] = useState([])
+  const [fyStatus, setFyStatus] = useState(null)
+  // schoolChoice 绑定 sid：切到另一个会话时自动失效，回落到会话/后端 meta。
+  const [schoolChoice, setSchoolChoice] = useState({ sid: '', school: '' })
+  const [activeSid, setActiveSid] = useState(sessionId)
+  const [switchingSchool, setSwitchingSchool] = useState(false)
+  const [schoolError, setSchoolError] = useState('')
   const listRef = useRef(null)
+
+  const currentSid = activeSid || sessionId
+  const sessionSchool = (sessions || []).find((s) => s.id === currentSid)?.school || ''
+  const chosenSchool = schoolChoice.sid === currentSid ? schoolChoice.school : ''
+  const school = chosenSchool || live?.school || sessionSchool || ''
+
+  useEffect(() => { setActiveSid(sessionId) }, [sessionId])
 
   // 病人模拟（测试用可选项）。sim === null 表示后端未开启，面板不显示。
   const [sim, setSim] = useState(null)
@@ -45,17 +58,19 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
 
   const loadWorkflowState = useCallback(async (sid) => {
     if (!sid) return
-    const [protocolData, eventData] = await Promise.all([
+    const [protocolData, eventData, fyData] = await Promise.all([
       api.protocol().catch(() => null),
       api.traceEvents(500).catch(() => ({ events: [] })),
+      api.fyStatus().catch(() => null),
     ])
     if (protocolData) setWorkflowProtocol(protocolData)
+    if (fyData) setFyStatus(fyData)
     setWorkflowEvents(eventData?.events || [])
   }, [])
 
   useEffect(() => {
-    loadWorkflowState(sessionId)
-  }, [sessionId, loadWorkflowState])
+    loadWorkflowState(currentSid)
+  }, [currentSid, loadWorkflowState])
 
   // 从首页点推荐话题/直接输入进来：历史加载完后自动把首句流式发出。
   // 统一使用 ensureSession() 返回的 sid，避免会话刚创建时 state 未更新导致加载和发送落在两个 session 上。
@@ -64,7 +79,8 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
     let cancelled = false
     ;(async () => {
       try {
-        const sid = await ensureSession()
+        const sid = await ensureSession(school)
+        setActiveSid(sid)
         await loadMessages(sid)
         if (cancelled || seededRef.current === initial.key) return
         seededRef.current = initial.key
@@ -88,7 +104,8 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
   const send = async (overrideText, overrideVoice, overrideSid) => {
     const text = (overrideText ?? input).trim()
     if (!text || busy) return
-    const sid = overrideSid || await ensureSession()
+    const sid = overrideSid || await ensureSession(school)
+    setActiveSid(sid)
     const thisVoice = overrideVoice ?? null // 兼容旧入口；文字版不产生语音特征
     streamingRef.current = true
     setBusy(true)
@@ -105,6 +122,10 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
       await streamChat({ userId, sessionId: sid, text, voice: thisVoice }, {
         onMeta: (meta) => {
           setLive(meta)
+          // 后端 meta 是流派的事实来源：纠正本地选择，避免切换失败时界面误判。
+          if (meta.school === 'cbt' || meta.school === 'fy') {
+            setSchoolChoice({ sid, school: meta.school })
+          }
           // 上报给顶部徽章：危机轮会被 interrupt 挂起，收尾节点不执行，
           // 光靠刷新 session.last_risk 不保证及时
           onRisk?.(meta.risk_level || '')
@@ -141,7 +162,8 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
 
   // ---------------- 病人模拟：让 Agent 扮演来访者自动接话 ----------------
   const runSim = async (oneTurn) => {
-    const sid = await ensureSession()
+    const sid = await ensureSession(school)
+    setActiveSid(sid)
     setSimBusy(true)
     setErr('')
     setSimOut(null)
@@ -162,12 +184,16 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
         : (out.transcript || [])[out.transcript.length - 1]
       if (last) {
         setLive(last)
+        if (last.school === 'cbt' || last.school === 'fy') {
+          setSchoolChoice({ sid, school: last.school })
+        }
         onRisk?.(last.risk_level || '')
         if (last.interrupted && last.pending_review) setPending(last.pending_review)
       }
       if (!oneTurn) setSimOut(out)
       await loadMessages(sid)
       refresh?.()
+      loadWorkflowState(sid).catch(() => {})
     } catch (e) {
       setErr(String(e.message || e))
     } finally {
@@ -176,7 +202,8 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
   }
 
   const submitReview = async (action) => {
-    const sid = await ensureSession()
+    const sid = await ensureSession(school)
+    setActiveSid(sid)
     const res = await api.submitReview({
       session_id: sid,
       action,
@@ -194,6 +221,30 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
     }
     setReviewText('')
     refresh?.()
+    loadWorkflowState(sid).catch(() => {})
+  }
+
+  const switchSchool = async (nextSchool) => {
+    if (nextSchool !== 'cbt' && nextSchool !== 'fy') return
+    if (nextSchool === school || switchingSchool) return
+    setSwitchingSchool(true)
+    setSchoolError('')
+    try {
+      const sid = currentSid || await ensureSession(nextSchool)
+      setActiveSid(sid)
+      const res = await api.switchSessionSchool(sid, nextSchool, userId)
+      setSchoolChoice({ sid, school: res.school || nextSchool })
+      try { localStorage.setItem('mt_school', nextSchool) } catch { /* 隐私模式下忽略 */ }
+      setLive(null)
+      setPending(null)
+      setWorkflowEvents([])
+      await loadWorkflowState(sid)
+      refresh?.()
+    } catch (e) {
+      setSchoolError(`流派切换失败：${e.message || e}`)
+    } finally {
+      setSwitchingSchool(false)
+    }
   }
 
   const risk = live ? RISK_META[live.risk_level] || RISK_META.none : null
@@ -255,8 +306,13 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
         <WorkflowProgress
           live={live}
           protocol={workflowProtocol}
+          fyStatus={fyStatus}
           events={workflowEvents}
-          sessionId={sessionId}
+          sessionId={currentSid}
+          school={school}
+          onSchoolChange={switchSchool}
+          switching={switchingSchool}
+          error={schoolError}
         />
         <div className="card">
           <h3>本轮实时判定</h3>
@@ -276,13 +332,37 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
                 </div>
               )}
               <div className="kv">
+                <span>会谈流派</span>
+                <strong>{live.school_label || (school === 'fy' ? '流派 B（信号驱动节点）' : '流派 A（声明式方案）')}</strong>
+              </div>
+              <div className="kv">
                 <span>会谈方案</span>
                 <strong>{live.protocol_name || '默认方案'}</strong>
               </div>
               <div className="kv">
-                <span>会谈阶段</span>
-                <strong>{live.stage_label || STAGE_LABEL[live.cbt_stage] || live.cbt_stage || '-'}</strong>
+                <span>{school === 'fy' ? '当前节点' : '会谈阶段'}</span>
+                <strong>{live.stage_label || (school === 'fy' ? live.node_label : STAGE_LABEL[live.cbt_stage]) || live.cbt_stage || '-'}</strong>
               </div>
+              {school === 'fy' && (
+                <>
+                  <div className="kv">
+                    <span>节点转移</span>
+                    <strong>{live.fy_prev_node || '入口'} → {live.fy_node || '本轮未推进'}</strong>
+                  </div>
+                  {live.fy_next_node && (
+                    <div className="kv">
+                      <span>建议下一节点</span>
+                      <strong>{live.fy_next_node}</strong>
+                    </div>
+                  )}
+                  {live.node_reason && (
+                    <div className="kv">
+                      <span>路由原因</span>
+                      <strong>{live.node_reason}</strong>
+                    </div>
+                  )}
+                </>
+              )}
               <div className="kv">
                 <span>上下文占用</span>
                 <strong>{live.context_stats?.usage_pct ?? 0}% (~{live.context_stats?.approx_tokens ?? 0} tok)</strong>

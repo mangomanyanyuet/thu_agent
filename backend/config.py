@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     # FY_DIR 可指向独立配置目录，便于评测与多套方案共存。
     fy_dir: str = os.getenv("FY_DIR", str(Path(__file__).resolve().parent / "fy"))
 
+    # ---- 病人模拟 Agent 的情境模式（仅联调/评测使用）----
+    # continuous：整段会话围绕同一件事推进，贴近真实语境（默认）。
+    # shuffled  ：每轮换一个情境，旧行为，用于广度覆盖与风险升级回归。
+    sim_topic_mode: str = os.getenv(
+        "MINDTRACE_SIM_TOPIC_MODE", "continuous").strip().lower()
+
     # ---- 存储 ----
     # 用 sqlite:///path 或 postgresql://user:pwd@host/db
     database_url: str = f"sqlite:///{DATA_DIR / 'mindtrace.db'}"

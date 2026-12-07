@@ -40,15 +40,12 @@
        border-radius:0 8px 8px 0;font-size:13px;color:#7f2d20;line-height:1.65;margin-top:12px}
   .foot{text-align:center;color:var(--ink3);font-size:12px;margin-top:26px}
   .loading{color:var(--ink3);font-size:13px;padding:30px;text-align:center}
-  .mode{display:inline-block;background:var(--brand-soft);border-radius:8px;
-        padding:6px 12px;font-size:12.5px;color:var(--ink2);margin-bottom:16px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>MindTrace Agent 架构与状态转移全图</h1>
   <p class="sub">按代码实际结构绘制 · 源码：<code>backend/graph.py</code> · <code>companion/state.py</code> · <code>graph_state.py</code></p>
-  <div class="mode" id="mode">正在读取当前流派…</div>
 
   <div class="tabs" id="tabs"></div>
   <div id="panes"></div>
@@ -65,39 +62,6 @@ mermaid.initialize({ startOnLoad: false, theme: 'base',
   themeVariables: { primaryColor:'#e8f0ec', primaryTextColor:'#2f2c29',
                     primaryBorderColor:'#6b8e7f', lineColor:'#9a938b',
                     fontSize:'14px', fontFamily:'PingFang SC, Microsoft YaHei, sans-serif' } })
-
-// ---- 当前流派判定 --------------------------------------------------------
-// 优先级：?school=cbt|fy（便于文档对照） > 同源复用 SPA 登录态查询 /api/fy/status
-// 静态页与 SPA 同源，localStorage['mt_token'] 可直接复用；无需改后端、无需重启。
-// 若都拿不到 → SCHOOL=null，CBT / FY 两套阶段图并列展示，不做猜测。
-const FORCED = new URLSearchParams(location.search).get('school')
-let SCHOOL = (FORCED === 'cbt' || FORCED === 'fy') ? FORCED : null
-let SCHOOL_FROM = SCHOOL ? 'url' : 'unknown'
-if (!SCHOOL) {
-  try {
-    const token = localStorage.getItem('mt_token') || ''
-    if (!token) {
-      SCHOOL_FROM = 'no-token'
-    } else {
-      const res = await fetch('/api/fy/status', { headers: { 'X-Auth-Token': token } })
-      if (res.ok) {
-        const d = await res.json()
-        const s = String(d.default_school || '').toLowerCase()
-        if (s === 'cbt' || s === 'fy') { SCHOOL = s; SCHOOL_FROM = 'api' }
-        else SCHOOL_FROM = 'api-invalid'
-      } else {
-        SCHOOL_FROM = 'api-' + res.status
-      }
-    }
-  } catch (e) {
-    SCHOOL_FROM = 'api-error'
-  }
-}
-const MODE_TEXT = { cbt: 'CBT（流派 A · 声明式方案）', fy: 'FY（流派 B · 信号驱动节点）' }
-document.getElementById('mode').textContent = SCHOOL
-  ? '当前生效流派：' + MODE_TEXT[SCHOOL] + ' · 来源：' +
-    (SCHOOL_FROM === 'url' ? 'URL ?school=' : '/api/fy/status（全局默认）')
-  : '当前生效流派：未判定（' + SCHOOL_FROM + '）· CBT / FY 两套图并列展示；可用 ?school=cbt 或 ?school=fy 指定'
 
 const PANES = [
   {
@@ -283,52 +247,6 @@ const PANES = [
     <div class="note">只做安全护栏而不做降级兜底，会产出一个"什么都不敢说"的 Agent —— 它满足所有不变量，却在用户最需要回应时沉默。</div>`
   },
 ]
-
-// ---- 流派 B 阶段图：与 backend/fy/nodes.json（fy_v1）及 backend/graph.py 一致 ----
-const FY_PANE = {
-  id:'fy', tab:'④ FY 阶段',
-  title:'FY 会谈节点流转（流派 B · 信号驱动）',
-  desc:'节点库取自 <code>backend/fy/nodes.json</code>（<code>fy_v1 / 1.0.0</code>，7 个节点、5 个能力包）；运行链取自 <code>backend/graph.py</code>。<code>fy_router</code> 以纯代码按本轮信号定节点，<code>fy_respond</code> 追加节点块后一次结构化调用生成回复，本轮即生效。',
-  code:`flowchart TB
-    EN["entry"] --> RD["risk_detector<br/>规则 / 量表 / 多模态"]
-    EN --> CB["context_builder<br/>情绪 / 模型风险"]
-    RD --> PF["persist_flags<br/>取最大值 · 只升不降"]
-    CB --> PF
-    PF -->|"high / imminent"| CR["crisis → human_review"]
-    PF -->|"moderate"| MO["moderate 安全计划"]
-    PF -->|"none / low"| SG{"school_gate<br/>按会话流派"}
-    SG -->|"cbt"| CA["cbt 流派 A"]
-    SG -->|"fy"| FA["fy_assess 产出本轮信号"]
-    FA --> FR["fy_router 纯代码定节点"]
-    FR --> NODES["fy_v1 节点库 N1–N7<br/>诉求理解 → 初步聚焦 → 选择性追问<br/>→ 理解核实 → 支持方向 → 支持执行 → 反馈收束"]
-    NODES --> FO["fy_respond<br/>节点块 + 一次结构化调用"]
-    CR --> MW["memory_writer"]
-    MO --> MW
-    CA --> MW
-    FO --> MW
-    MW --> FIN(["END"])
-    style SG fill:#e8f0ec,stroke:#6b8e7f
-    style CR fill:#fbeae7,stroke:#c2604f
-    style FO fill:#fbeae7,stroke:#c2604f`,
-  extra:`<table><tr><th>节点</th><th>目标</th><th>默认去向</th></tr>
-    <tr><td><code>N1 诉求理解</code></td><td>判断此刻想被倾听、被理解、缓解还是想办法</td><td>N2</td></tr>
-    <tr><td><code>N2 初步聚焦</code></td><td>明确议题、情境与最急切的困扰</td><td>N3</td></tr>
-    <tr><td><code>N3 选择性追问</code></td><td>只补一个高价值信息缺口，一轮最多一个主问题</td><td>N4</td></tr>
-    <tr><td><code>N4 理解核实</code></td><td>形成可修订的暂时理解并邀请纠正</td><td>N5</td></tr>
-    <tr><td><code>N5 支持方向</code></td><td>给出有限能力包选项并征求同意</td><td>N6</td></tr>
-    <tr><td><code>N6 支持执行</code></td><td>一次推进能力包的一个步骤</td><td>N7</td></tr>
-    <tr><td><code>N7 反馈收束</code></td><td>问主观感受、带走一点，下轮可重启</td><td>N1</td></tr></table>
-    <div class="err"><b>安全分支绕开本引擎</b>：<code>crisis</code> / <code>moderate</code> 从 <code>persist_flags</code> 直接分出，不经过 <code>school_gate</code>。此时 <code>fy_node</code> 保持原值，本轮不上报 <code>fy_node</code> / <code>fy_output</code>；<code>D11</code>（需核实风险）标为 <code>safety_only</code>，FY 节点不得自行追问。</div>
-    <div class="note">本页判定的是 <code>/api/fy/status.default_school</code>（<b>全局默认</b>）。会话级流派由 <code>session.school</code> 决定，可在创建会话时或 <code>POST /api/sessions/{id}/school</code> 覆盖；以聊天页「本轮实时判定」中的「当前流派」为准。</div>`
-}
-
-// 按当前流派替换 ④ 阶段 pane：cbt → CBT 图，fy → FY 图，未判定 → 两套并列
-const stageIdx = PANES.findIndex((p) => p.id === 'cbt')
-if (SCHOOL === 'fy') {
-  PANES[stageIdx] = FY_PANE
-} else if (!SCHOOL) {
-  PANES.splice(stageIdx + 1, 0, { ...FY_PANE, tab: '④ FY 阶段（并列）' })
-}
 
 const tabsEl = document.getElementById('tabs')
 const panesEl = document.getElementById('panes')

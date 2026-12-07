@@ -133,6 +133,7 @@ export const api = {
     req(`/risk/${id}/handle?reviewer=${encodeURIComponent(reviewer)}&note=${encodeURIComponent(note)}`,
       { method: 'POST' }),
   traces: (sid) => req(`/traces/${sid}`),
+  protocol: () => req('/protocol'),
 
   // ---- 风险规则配置（P0：上传/试跑/发布，医生在审核台操作）----
   riskRulesOverview: () => req('/risk-rules'),

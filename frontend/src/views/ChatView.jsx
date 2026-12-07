@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, streamChat } from '../api.js'
 import { EMOTION_META, RISK_META, STAGE_LABEL } from '../theme.js'
+import WorkflowProgress from './WorkflowProgress.jsx'
 
 export default function ChatView({ userId, sessionId, ensureSession, refresh, onRisk, initial }) {
   const streamingRef = useRef(false) // 流式输出中：禁止历史快照覆盖本地气泡
@@ -12,6 +13,8 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
   const [pending, setPending] = useState(null) // 待人工审核
   const [reviewText, setReviewText] = useState('')
   const [err, setErr] = useState('')
+  const [workflowProtocol, setWorkflowProtocol] = useState(null)
+  const [workflowEvents, setWorkflowEvents] = useState([])
   const listRef = useRef(null)
 
   // 病人模拟（测试用可选项）。sim === null 表示后端未开启，面板不显示。
@@ -39,6 +42,20 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
   useEffect(() => {
     loadMessages(sessionId)
   }, [sessionId, loadMessages])
+
+  const loadWorkflowState = useCallback(async (sid) => {
+    if (!sid) return
+    const [protocolData, eventData] = await Promise.all([
+      api.protocol().catch(() => null),
+      api.traceEvents(500).catch(() => ({ events: [] })),
+    ])
+    if (protocolData) setWorkflowProtocol(protocolData)
+    setWorkflowEvents(eventData?.events || [])
+  }, [])
+
+  useEffect(() => {
+    loadWorkflowState(sessionId)
+  }, [sessionId, loadWorkflowState])
 
   // 从首页点推荐话题/直接输入进来：历史加载完后自动把首句流式发出。
   // 统一使用 ensureSession() 返回的 sid，避免会话刚创建时 state 未更新导致加载和发送落在两个 session 上。
@@ -108,6 +125,7 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
             return next
           })
           refresh?.()
+          loadWorkflowState(sid).catch(() => {})
         },
       })
     } catch (e) {
@@ -234,6 +252,12 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
       </section>
 
       <aside className="side">
+        <WorkflowProgress
+          live={live}
+          protocol={workflowProtocol}
+          events={workflowEvents}
+          sessionId={sessionId}
+        />
         <div className="card">
           <h3>本轮实时判定</h3>
           {!live && <p className="muted">发送一条消息后显示</p>}
@@ -252,16 +276,12 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
                 </div>
               )}
               <div className="kv">
-                <span>当前流派</span>
-                <strong>{live.school_label || (live.school === 'fy' ? '流派 B' : '流派 A')}</strong>
-              </div>
-              <div className="kv">
-                <span>{live.school === 'fy' ? '会谈引擎' : '会谈方案'}</span>
+                <span>会谈方案</span>
                 <strong>{live.protocol_name || '默认方案'}</strong>
               </div>
               <div className="kv">
-                <span>{live.school === 'fy' ? 'FY 阶段' : 'CBT 阶段'}</span>
-                <strong>{live.stage_label || live.node_label || STAGE_LABEL[live.cbt_stage] || live.cbt_stage || '-'}</strong>
+                <span>会谈阶段</span>
+                <strong>{live.stage_label || STAGE_LABEL[live.cbt_stage] || live.cbt_stage || '-'}</strong>
               </div>
               <div className="kv">
                 <span>上下文占用</span>
@@ -273,7 +293,7 @@ export default function ChatView({ userId, sessionId, ensureSession, refresh, on
 
         {live?.channels && (
           <div className="card">
-            <h3>风险四通道检测（取最大值 · 只升不降）</h3>
+            <h3>三通道检测（取并集升级）</h3>
             {Object.entries(live.channels).map(([k, v]) => {
               const lvl = ['none', 'low', 'moderate', 'high', 'imminent'][v?.level ?? 0]
               const meta = RISK_META[lvl]

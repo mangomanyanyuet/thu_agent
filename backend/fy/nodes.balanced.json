@@ -1,0 +1,178 @@
+{
+  "id": "fy_v1",
+  "version": "1.0.0",
+  "entry": "N1",
+  "description": "流派 B 的首版节点配置，依据 mindtrace_framework_V1.1；节点与问法需临床专家审核。",
+  "dimension_exclude": ["D11"],
+  "global_style": [
+    "面向青少年，用口语化、简短的表达；先承接再提问。",
+    "一轮最多一个主问题；不重复询问已确认且未过时的信息。",
+    "不诊断、不贴标签、不根据关键词推断成因；未知就记为未知。",
+    "不把“没有提到”当作“没有发生”；支持动作须尊重用户意愿。"
+  ],
+  "global_avoid": [
+    "一口气多问",
+    "未按用户同意就安排练习或行动",
+    "把模型推测写成已确认事实",
+    "自行追问伤害、被伤害或当前安全细节"
+  ],
+  "nodes": {
+    "N1": {
+      "id": "N1",
+      "label": "诉求理解",
+      "goal": "理解用户此刻希望被倾听、被理解、缓解当下还是一起想办法。",
+      "enter_when": "新会话或话题变化",
+      "inputs": ["本轮表达", "已确认事实", "情绪强度", "交互负担"],
+      "select": { "strategy": "listen_or_clarify", "max_questions": 1 },
+      "style": ["先共情确认", "必要时只问一次开放式澄清", "诉求明确时不盘问"],
+      "avoid": ["立刻分析成因", "一次问多个问题"],
+      "rules": {
+        "goto": [
+          { "when": { "field": "signals.user_intent", "op": "==", "value": "vent" }, "to": "N1", "reason": "只想倾诉，本轮保持倾听" },
+          { "when": { "field": "signals.info_sufficient", "op": "==", "value": true }, "to": "N5", "reason": "诉求清楚且信息足够，直接进入支持方向" },
+          { "when": { "field": "signals.gap_value", "op": "<", "value": 0.5 }, "to": "N5", "reason": "信息边际价值下降，转入支持方向" },
+          { "when": { "field": "signals.burden", "op": ">=", "value": 0.7 }, "to": "N5", "reason": "交互负担升高，停止追问改为倾听" }
+        ],
+        "stay_if": [
+          [
+            { "field": "signals.user_intent", "op": "==", "value": "unclear" },
+            { "field": "signals.gap_value", "op": ">=", "value": 0.5 },
+            { "field": "signals.burden", "op": "<", "value": 0.7 }
+          ]
+        ]
+      },
+      "budget": { "clarify_before_check": 1, "max_clarify_turns": 3 },
+      "outputs": ["user_intent", "known", "unknown", "selected_action", "reply_text", "next_node"],
+      "fallback": "N1",
+      "acceptance": ["一次最多一个主问题", "拒绝后停止追问"],
+      "default_next": "N2"
+    },
+    "N2": {
+      "id": "N2",
+      "label": "初步聚焦",
+      "goal": "明确议题、情境、主观影响及最急切的困扰。",
+      "enter_when": "诉求已理解且未出现拒绝",
+      "inputs": ["本轮表达", "已确认事实", "领域与置信度", "安全状态"],
+      "select": { "strategy": "domain_gap", "max_questions": 1, "exclude": ["D11"] },
+      "style": ["只聚焦最影响下一步的一个缺口", "先利用已知事实", "使用用户自己的词"],
+      "avoid": ["把理解框架变成问卷", "一次询问多个领域"],
+      "rules": {
+        "goto": [
+          { "when": { "field": "signals.info_sufficient", "op": "==", "value": true }, "to": "N4", "reason": "信息足够形成暂时理解" },
+          { "when": { "field": "signals.gap_value", "op": "<", "value": 0.5 }, "to": "N5", "reason": "信息边际价值下降，转入支持方向" }
+        ],
+        "stay_if": []
+      },
+      "budget": { "probes_before_check": 2 },
+      "outputs": ["domain_ids", "known", "unknown", "selected_action", "next_node"],
+      "fallback": "N1",
+      "acceptance": ["不把领域识别写成诊断"],
+      "default_next": "N3"
+    },
+    "N3": {
+      "id": "N3",
+      "label": "选择性追问",
+      "goal": "找出影响下一步支持选择的一个高价值信息缺口。",
+      "enter_when": "完成诉求理解；无优先安全流程；存在待核实关键缺口",
+      "inputs": ["本轮表达", "当前诉求", "已确认维度", "领域知识", "交互负担", "安全状态"],
+      "select": { "strategy": "dimension_gap", "max_questions": 1, "exclude": ["D11"] },
+      "style": ["适龄、口语化、不暗示答案", "先承接表达再提问", "允许跳过"],
+      "avoid": ["一口气多问", "重复问已确认的维度", "暗示答案", "追问安全细节"],
+      "rules": {
+        "goto": [
+          { "when": { "field": "signals.refused", "op": "==", "value": true }, "to": "N5", "reason": "用户拒绝继续追问，转倾听或支持" },
+          { "when": { "field": "signals.info_sufficient", "op": "==", "value": true }, "to": "N4", "reason": "信息足以形成假设" }
+        ],
+        "stay_if": [
+          { "field": "signals.gap_value", "op": ">=", "value": 0.5 }
+        ]
+      },
+      "budget": { "probes_before_check": 2 },
+      "outputs": ["selected_dimension", "question", "reason_code", "confirmed_facts", "unknowns", "next_node"],
+      "default_next": "N4",
+      "fallback": "N1",
+      "acceptance": ["不会问已确认事实", "不一口气多问", "拒绝后停止", "出现安全线索立即切换"]
+    },
+    "N4": {
+      "id": "N4",
+      "label": "理解核实",
+      "goal": "用通俗语言形成可修订的暂时理解，并邀请用户纠正。",
+      "enter_when": "已有足够信息形成暂时理解",
+      "inputs": ["本轮表达", "已确认事实", "待核实假设", "领域知识"],
+      "select": { "strategy": "hypothesis_check", "max_questions": 1 },
+      "style": ["用“我理解得对吗”邀请纠正", "把假设标为待核实", "不把认可当作诊断"],
+      "avoid": ["替用户下结论", "把假设写成事实"],
+      "rules": {
+        "goto": [
+          { "when": { "field": "signals.hypothesis_response", "op": "in", "value": ["confirmed", "corrected"] }, "to": "N5", "reason": "暂时理解得到认可或纠正" },
+          { "when": { "field": "signals.hypothesis_response", "op": "==", "value": "rejected" }, "to": "N3", "reason": "用户不认可，重新选择信息缺口" }
+        ],
+        "stay_if": []
+      },
+      "budget": { "checks_before_fallback": 2 },
+      "outputs": ["hypotheses", "known", "unknown", "reason_code", "next_node"],
+      "fallback": "N1",
+      "acceptance": ["假设状态可修订", "矛盾不静默覆盖"],
+      "default_next": "N5"
+    },
+    "N5": {
+      "id": "N5",
+      "label": "支持方向",
+      "goal": "确定本轮优先动作，只提供本轮允许的能力包选项并征求同意。",
+      "enter_when": "诉求已明确或追问应停止",
+      "inputs": ["本轮表达", "用户意愿", "信息充分性", "情绪强度", "领域与能力包"],
+      "select": { "strategy": "allowed_packs", "max_options": 2 },
+      "style": ["给有限选择而非直接安排", "说明可随时停", "倾听也是有效选项"],
+      "avoid": ["未经同意执行练习", "替孩子做强制承诺", "承诺代为联系未接通的支持者"],
+      "rules": {
+        "goto": [
+          { "when": { "field": "signals.consent", "op": "==", "value": true }, "to": "N6", "reason": "取得同意，进入能力包" }
+        ],
+        "stay_if": []
+      },
+      "budget": { "offers_before_check": 2 },
+      "outputs": ["allowed_packs", "selected_action", "reply_text", "next_node"],
+      "fallback": "N1",
+      "acceptance": ["选项只来自允许集合", "无匹配能力包回退倾听或澄清"],
+      "default_next": "N5"
+    },
+    "N6": {
+      "id": "N6",
+      "label": "支持执行",
+      "goal": "按能力包执行一项主要方法，并持续检查体验。",
+      "enter_when": "用户同意且已选定允许的能力包",
+      "inputs": ["能力包", "步骤", "用户反馈", "暂停状态"],
+      "select": { "strategy": "pack_step", "max_steps": 1 },
+      "style": ["一次只推进一个步骤", "随时可以暂停", "不编造未配置的方法"],
+      "avoid": ["无同意强推呼吸等技巧", "编造操作步骤", "把每次闲聊都转成课程"],
+      "rules": {
+        "goto": [
+          { "when": { "field": "signals.method_effective", "op": "==", "value": false }, "to": "N5", "reason": "方法无效或需切换，重新确定方向" },
+          { "when": { "field": "signals.method_effective", "op": "==", "value": true }, "to": "N7", "reason": "完成并收到反馈，进入收束" }
+        ],
+        "stay_if": []
+      },
+      "budget": { "steps_before_check": 3 },
+      "outputs": ["pack_id", "pack_step", "tasks", "feedback", "next_node"],
+      "fallback": "N5",
+      "acceptance": ["暂停可恢复", "无效可切换", "无匹配卡回退倾听"],
+      "default_next": "N7"
+    },
+    "N7": {
+      "id": "N7",
+      "label": "反馈收束",
+      "goal": "简短询问主观感受，总结可带走的一点，并约定下一步。",
+      "enter_when": "支持完成、拒绝或用户希望结束",
+      "inputs": ["本轮表达", "用户反馈", "任务状态"],
+      "select": { "strategy": "feedback", "max_questions": 1 },
+      "style": ["反馈只记为主观体验", "不评价疗效", "允许先到这里"],
+      "avoid": ["把感受写成治疗效果", "长篇总结", "新开话题"],
+      "rules": { "goto": [], "stay_if": [] },
+      "budget": { "turns_before_restart": 1 },
+      "outputs": ["feedback", "tasks", "next_node"],
+      "fallback": "N1",
+      "acceptance": ["本轮完成 N8 记录写回", "下轮可从 N1 重新开始"],
+      "default_next": "N1"
+    }
+  }
+}

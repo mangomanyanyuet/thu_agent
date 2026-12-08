@@ -173,9 +173,15 @@ def _dir() -> Path:
     return Path(get_settings().fy_dir or str(Path(__file__).resolve().parent))
 
 
+def _nodes_file() -> str:
+    """按路由模式选节点配置：legacy 用改动前原文，保证一键回滚逐字一致。"""
+    return ("nodes.balanced.json" if get_settings().fy_route_mode != "legacy"
+            else "nodes.json")
+
+
 def _signature() -> tuple:
     d = _dir()
-    files = [d / "nodes.json", d / "dimensions.json", d / "domains.json"]
+    files = [d / _nodes_file(), d / "dimensions.json", d / "domains.json"]
     files += sorted((d / "packs").glob("*.json"))
     sig = []
     for p in files:
@@ -293,7 +299,7 @@ def load_bundle() -> dict[str, Any]:
     bundle: dict[str, Any] = {}
     try:
         bundle = {
-            "nodes_cfg": _read_json(d / "nodes.json"),
+            "nodes_cfg": _read_json(d / _nodes_file()),
             "dimensions": _read_json(d / "dimensions.json"),
             "domains": _read_json(d / "domains.json"),
             "packs": {p.stem: _read_json(p)
@@ -357,8 +363,10 @@ def route(prev_node: str, signals: Any, record: Any = None,
     sig = normalize_signals(signals)
     prev = prev_node if prev_node in nodes else entry
     turns = int(sig["fy_node_turns"])
+    balanced = get_settings().fy_route_mode != "legacy"
 
-    def result(node: str, reason: str, listening_only: bool = False) -> dict[str, Any]:
+    def result(node: str, reason: str, listening_only: bool = False,
+               rule: str = "") -> dict[str, Any]:
         node = node if node in nodes else entry
         return {
             "node": node, "prev_node": prev, "reason": reason,
@@ -367,48 +375,63 @@ def route(prev_node: str, signals: Any, record: Any = None,
             "config_id": cfg.get("id", ""),
             "config_version": cfg.get("version", ""),
             "config_valid": b["valid"],
+            "hit_rule": rule, "node_turns": turns,
             "signals": sig,
         }
 
     if not b["valid"]:
-        return result("N1", "配置无效，回落基础倾听", True)
+        return result("N1", "配置无效，回落基础倾听", True, "config_invalid")
     if sig["risk_level"] >= 2:
-        return result(prev, "已进入共用安全分支，不推进 fy 节点", True)
+        return result(prev, "已进入共用安全分支，不推进 fy 节点", True, "safety_branch")
     if sig["wants_end"]:
-        return result("N7", "用户希望结束，本轮收束", True)
+        return result("N7", "用户希望结束，本轮收束", True, "wants_end")
     if sig["refused"]:
-        return result("N5", "用户拒绝继续追问，本轮改为倾听", True)
+        return result("N5", "用户拒绝继续追问，本轮改为倾听", True, "refused")
     if sig["emotion_intensity"] >= 8 and prev not in ("N5", "N6", "N7"):
-        return result("N5", "情绪强度较高，停止追问并优先稳定", True)
+        return result("N5", "情绪强度较高，停止追问并优先稳定", True, "emotion_high")
     if sig["topic_changed"]:
-        return result("N1", "用户主动换话题，重新理解诉求")
+        return result("N1", "用户主动换话题，重新理解诉求", rule="topic_changed")
     if sig["user_intent"] == "vent" and prev not in ("N6", "N7"):
-        return result("N1", "只想倾诉，保持倾听", True)
+        return result("N1", "只想倾诉，保持倾听", True, "vent")
 
     st = nodes.get(prev) or {}
     budget = st.get("budget") or {}
     if prev == "N7" and turns >= int(budget.get("turns_before_restart", 1)):
-        return result("N1", "收束完成，等待新诉求")
+        return result("N1", "收束完成，等待新诉求", rule="n7_restart")
     if prev == "N3" and turns >= int(budget.get("probes_before_check", 2)):
-        return result("N5", "连续追问达到预算，检查体验后再决定")
-    if prev == "N1" and sig["user_intent"] == "unclear" and \
-            turns >= int(budget.get("clarify_before_check", 1)):
-        return result("N5", "一次澄清后诉求仍不明确，改为倾听", True)
+        return result("N5", "连续追问达到预算，检查体验后再决定", rule="n3_budget")
+    if prev == "N1" and sig["user_intent"] == "unclear":
+        if not balanced:
+            if turns >= int(budget.get("clarify_before_check", 1)):
+                return result("N5", "一次澄清后诉求仍不明确，改为倾听", True,
+                              "n1_clarify_budget_legacy")
+        else:
+            # V1.1 §6：停止追问由「信息边际价值 / 交互负担」信号决定，
+            # 预算只作防无限追问的上限护栏，不作为临床标准。
+            if float(sig["gap_value"]) < 0.5 or float(sig["burden"]) >= 0.7:
+                return result("N5", "信息边际价值下降或交互负担升高，改为倾听", True,
+                              "n1_stop_by_signal")
+            if turns >= int(budget.get("max_clarify_turns", 3)):
+                return result("N5", "连续澄清达到上限，收束并保留选择", True,
+                              "n1_clarify_budget_cap")
     if prev == "N5" and sig["consent"] is not True and \
             turns >= int(budget.get("offers_before_check", 2)):
-        return result("N7", "未取得同意，收束并保留选择", True)
+        return result("N7", "未取得同意，收束并保留选择", True, "n5_budget")
     if prev == "N6" and turns >= int(budget.get("steps_before_check", 3)):
-        return result("N7", "支持步骤达到预算，进入反馈")
+        return result("N7", "支持步骤达到预算，进入反馈", rule="n6_budget")
 
     rules = st.get("rules") or {}
     for goto in rules.get("goto") or []:
         if isinstance(goto, dict) and _match(goto.get("when"), sig):
             return result(str(goto.get("to") or prev),
-                          str(goto.get("reason") or "命中条件跳转"))
+                          str(goto.get("reason") or "命中条件跳转"),
+                          rule="config_goto")
     for cond in rules.get("stay_if") or []:
         if _match(cond, sig):
-            return result(prev, "命中停留条件，继续使用当前节点")
-    return result(str(st.get("default_next") or entry), "按节点默认后继推进")
+            return result(prev, "命中停留条件，继续使用当前节点",
+                          rule="config_stay_if")
+    return result(str(st.get("default_next") or entry), "按节点默认后继推进",
+                  rule="config_default_next")
 
 
 # ------------------------------------------------------------------ 维度与能力包

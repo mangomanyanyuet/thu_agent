@@ -808,6 +808,8 @@ def fy_router_node(state: AgentState) -> dict[str, Any]:
         info_sufficient=bool(sig.get("info_sufficient")),
         gap_value=float(sig.get("gap_value") or 0),
         user_intent=str(sig.get("user_intent") or ""),
+        hit_rule=str(route.get("hit_rule") or ""),
+        node_turns=int(route.get("node_turns") or 0),
     )
     return {
         "fy_node": node, "fy_prev_node": prev, "fy_node_turns": turns,

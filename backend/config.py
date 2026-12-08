@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     sim_reply_mode: str = os.getenv(
         "MINDTRACE_SIM_REPLY_MODE", "responsive").strip().lower()
 
+    # ---- 流派 B 的追问/停止路由口径（仅 fy 会话使用）----
+    # balanced：停止追问由 gap_value / burden 信号决定，预算只作防无限追问的上限（默认）。
+    # legacy   ：旧固定轮数触发，用于 A/B 对照与一键回滚。
+    fy_route_mode: str = os.getenv(
+        "MINDTRACE_FY_ROUTE_MODE", "balanced").strip().lower()
+
     # ---- 存储 ----
     # 用 sqlite:///path 或 postgresql://user:pwd@host/db
     database_url: str = f"sqlite:///{DATA_DIR / 'mindtrace.db'}"

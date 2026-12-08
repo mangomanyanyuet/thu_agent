@@ -300,7 +300,7 @@ def context_builder_node(state: AgentState) -> dict[str, Any]:
     此刻 state 里还没有规则/量表/多模态通道的结果。装配必须放到汇聚节点，
     否则注入的"当前风险等级"会偏低（这正是并行化带来的陷阱）。
     """
-    from llm import structured
+    from llm import structured, using_mock, was_degraded
 
     msgs = _llm_messages(state)
     convo = "对话：\n" + "\n".join(f"{m['role']}: {m['content']}" for m in msgs)
@@ -334,7 +334,7 @@ def context_builder_node(state: AgentState) -> dict[str, Any]:
         intensity=emotion_dict.get("intensity"),
         themes=emotion_dict.get("themes"),
         distortions=emotion_dict.get("cognitive_distortions"),
-        text_source="llm",
+        text_source=("mock" if (using_mock() or was_degraded()) else "llm"),
     )
     tracer.risk_channel(state["session_id"], state.get("turn", -1), "模型", model_lvl,
                         risk.get("evidence") or "",
@@ -1116,6 +1116,11 @@ def run_turn(user_id: str, session_id: str, user_text: str,
     _t0 = _time.monotonic()
 
     import tracer
+    import llm
+    from datetime import datetime
+
+    # 本轮起点：降级事件按 session_id + 时间窗过滤，避免串到别的会话。
+    t0_iso = datetime.now().isoformat(timespec="milliseconds")
 
     prev_sess = get_session(session_id)
     # 轮次号按**用户消息数**算，不能用 len(messages)//2：
@@ -1123,6 +1128,7 @@ def run_turn(user_id: str, session_id: str, user_text: str,
     # （实测第 4 轮仍被标成第 3 轮）。
     turn_no = sum(1 for m in list_messages(session_id, limit=200)
                   if getattr(m, "role", "") == "user") + 1
+    llm.bind_trace(session_id, turn_no)
     tracer.turn_start(
         session_id, user_id,
         turn=turn_no,
@@ -1153,11 +1159,17 @@ def run_turn(user_id: str, session_id: str, user_text: str,
     interrupted = bool(getattr(state, "next", None))
     from llm import was_degraded
 
+    # _degraded 是 ContextVar，而 LangGraph 在 copy_context() 的副本里执行节点，
+    # 节点内 set(True) 不会回传到这里；改以本轮降级事件为准。
+    turn_degraded = was_degraded() or any(
+        str(e.get("ts") or "") >= t0_iso
+        for e in tracer.recent(limit=500, kind="llm.degraded", session_id=session_id)
+    )
     latency_ms = int((_time.monotonic() - _t0) * 1000)
     tracer.turn_end(session_id, turn_no, latency_ms,
                     len(out.get("reply", "")),
                     crisis=bool(out.get("crisis_mode")),
-                    degraded=was_degraded())
+                    degraded=turn_degraded)
 
     # 方案元数据随每轮返回：SSE 的 meta 与小程序同步接口都自动带上，
     # 前端不必为新阶段 id 或 fy 节点 id 再维护一份硬编码中文标签。
@@ -1194,7 +1206,7 @@ def run_turn(user_id: str, session_id: str, user_text: str,
     return {
         "latency_ms": latency_ms,
         "reply": out.get("reply", ""),
-        "degraded": was_degraded(),
+        "degraded": turn_degraded,
         "risk_level": ["none", "low", "moderate", "high", "imminent"][
             min(out.get("risk_level", 0), 4)],
         "risk_detail": out.get("risk_detail", {}),

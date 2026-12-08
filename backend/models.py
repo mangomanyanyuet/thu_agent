@@ -86,6 +86,36 @@ def coerce_emotion_label(v: object) -> str:
     return "平静"
 
 
+# ------------------------------------------------- LLM 结构化输出容错
+# 模型常把「单个字符串」写成数组、把「整数」写成小数、把「布尔」写成
+# 0~1 置信度。这些是格式差异，不是判定失败；若直接让 Pydantic 抛错，
+# llm.structured() 会静默回落 MockLLM，连正确的风险等级一起丢掉。
+def _coerce_text(v: object) -> str:
+    """数组 → 用分号拼成一句原文；None → 空串；其余 → 字符串。"""
+    if isinstance(v, (list, tuple)):
+        return "；".join(str(x).strip() for x in v if x)
+    return "" if v is None else str(v)
+
+
+def _coerce_int(v: object, lo: int = 0, hi: int = 10) -> int:
+    """小数/字符串强度值取整并夹到合法区间；无法转换时给下界。"""
+    try:
+        return max(lo, min(hi, round(float(v))))
+    except (TypeError, ValueError):
+        return lo
+
+
+def _coerce_bool(v: object) -> bool:
+    """数值按 0.5 阈值归一；字符串按常见真值写法归一。"""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return float(v) >= 0.5
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1", "yes", "是", "有")
+    return False
+
+
 class CBTStage(str, Enum):
     none = "none"
     affect_labeling = "affect_labeling"
@@ -126,6 +156,11 @@ class EmotionAssessment(BaseModel):
         except Exception:  # noqa: BLE001
             return coerce_emotion_label(v)
 
+    @field_validator("intensity", mode="before")
+    @classmethod
+    def _coerce_intensity(cls, v: object) -> int:
+        return _coerce_int(v)
+
 
 class RiskAssessment(BaseModel):
     """风险检测通道的结构化输出（独立于对话生成）。"""
@@ -138,6 +173,11 @@ class RiskAssessment(BaseModel):
     protective_factors: list[str] = Field(default_factory=list)
     evidence: str = Field(default="", description="触发判定的原话片段，留证据")
     confidence: float = Field(ge=0, le=1, default=0.5)
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def _coerce_evidence(cls, v: object) -> str:
+        return _coerce_text(v)
 
 
 class TurnAssessment(BaseModel):
@@ -172,6 +212,18 @@ class TurnAssessment(BaseModel):
             return EmotionLabel(v)  # type: ignore[arg-type]
         except Exception:  # noqa: BLE001
             return coerce_emotion_label(v)
+
+    @field_validator("intensity", mode="before")
+    @classmethod
+    def _coerce_intensity(cls, v: object) -> int:
+        """LLM 常把强度写成 6.5；取整并夹到 0-10，避免整轮回落 mock。"""
+        return _coerce_int(v)
+
+    @field_validator("risk_evidence", mode="before")
+    @classmethod
+    def _coerce_evidence(cls, v: object) -> str:
+        """LLM 常把证据写成数组；拼成一句原文，绝不因格式丢掉风险等级。"""
+        return _coerce_text(v)
 
     # --- 风险（保守判定，宁可高估不可低估）---
     risk_level: RiskLevel = Field(default=RiskLevel.none, description="自杀/自伤风险等级")
@@ -455,6 +507,14 @@ class FyAssessment(BaseModel):
                 "needs_verify": bool(raw.get("needs_verify", True)),
             })
         return out
+
+    @field_validator("refused", "wants_end", "info_sufficient", "topic_changed",
+                     "goal_clear", "repeated_worry", "communication_difficulty",
+                     mode="before")
+    @classmethod
+    def _coerce_flag(cls, v: object) -> bool:
+        """LLM 有时把布尔信号给成 0~1 置信度；归一后不丢整条信号。"""
+        return _coerce_bool(v)
 
 
 class FyOutput(BaseModel):

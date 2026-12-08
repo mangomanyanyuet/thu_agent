@@ -351,6 +351,11 @@ class OpenAILLM:
         self.client = OpenAI(api_key=s.openai_api_key, base_url=s.openai_base_url or None)
 
     def structured(self, schema: type[T], system: str, user: str) -> T:
+        # DashScope 兼容模式要求用 response_format=json_object 时 messages 里
+        # 必须出现 "json" 字样，否则直接 400。fy 节点块刻意不提 JSON，
+        # 历史上因此每轮静默回落 mock 台词。只在需要时补一句无害提示。
+        if "json" not in (system + user).lower():
+            user = user + "\n\nPlease output valid JSON."
         resp = self.client.chat.completions.create(
             model=self.model,
             temperature=0,
@@ -878,6 +883,32 @@ _llm = None
 # 用 ContextVar 而不是全局变量：uvicorn 线程池下并发请求会互相污染。
 _degraded: ContextVar[bool] = ContextVar("mindtrace_llm_degraded", default=False)
 
+# LangGraph 节点在 copy_context() 的副本里执行：父上下文的设置能带进节点，
+# 节点里的写入不会回传。会话/轮次只需「带进去」，所以用 ContextVar 绑定。
+_trace_session: ContextVar[str] = ContextVar("mindtrace_llm_session", default="")
+_trace_turn: ContextVar[int] = ContextVar("mindtrace_llm_turn", default=-1)
+
+
+def bind_trace(session_id: str, turn: int) -> None:
+    """绑定当前会话与轮次，供降级事件打标。由 graph.run_turn 在 invoke 前调用。"""
+    _trace_session.set(session_id)
+    _trace_turn.set(turn)
+
+
+def _warn_degraded(target: str, exc: Exception, op: str) -> None:
+    """降级必须可见：stdout 告警 + tracer 事件，绝不静默回落 mock。"""
+    detail = f"{type(exc).__name__}: {str(exc)[:300]}"
+    print(f"[llm] WARNING {op} 降级到 MockLLM target={target} {detail}", flush=True)
+    try:
+        import tracer
+        tracer.log(
+            "llm.degraded", f"{op} 降级（{target}）：{detail}",
+            session_id=_trace_session.get(), turn=_trace_turn.get(),
+            op=op, target=target, error=type(exc).__name__, detail=detail,
+        )
+    except Exception:  # noqa: BLE001  可观测层失败绝不影响主流程
+        pass
+
 
 def was_degraded() -> bool:
     """上一次 complete()/structured() 是否因模型不可用而降级。
@@ -940,6 +971,7 @@ def structured(schema: type[T], system: str, user: str,
     except Exception as exc:  # noqa: BLE001
         _degraded.set(True)
         os.environ.setdefault("MINDTRACE_LLM_FALLBACK", "1")
+        _warn_degraded(getattr(schema, "__name__", str(schema)), exc, "structured")
         try:
             out = MockLLM().structured(schema, system, user)
         except Exception:
@@ -955,6 +987,7 @@ def complete(system: str, messages: list[dict[str, str]]) -> str:
         raw = get_llm().complete(system, messages)
     except Exception as exc:  # noqa: BLE001
         _degraded.set(True)
+        _warn_degraded("reply", exc, "complete")
         try:
             raw = MockLLM().complete(system, messages)
         except Exception:

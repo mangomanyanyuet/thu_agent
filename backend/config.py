@@ -43,6 +43,18 @@ class Settings(BaseSettings):
     sim_topic_mode: str = os.getenv(
         "MINDTRACE_SIM_TOPIC_MODE", "continuous").strip().lower()
 
+    # ---- 流派 B 的信号判定口径（仅 fy 会话使用）----
+    # balanced：给 info_sufficient / gap_value 补明确口径，按需采样（默认）。
+    # legacy   ：旧提示词，用于改动前后 A/B 对照与一键回滚。
+    fy_info_mode: str = os.getenv(
+        "MINDTRACE_FY_INFO_MODE", "balanced").strip().lower()
+
+    # ---- 病人模拟 Agent 的接话模式（仅联调/评测使用）----
+    # responsive：按风格与严重程度抽样决定是否回应陪伴者上一句（默认）。
+    # legacy    ：旧行为，按固定叙事节拍推进，用于风险升级回归。
+    sim_reply_mode: str = os.getenv(
+        "MINDTRACE_SIM_REPLY_MODE", "responsive").strip().lower()
+
     # ---- 存储 ----
     # 用 sqlite:///path 或 postgresql://user:pwd@host/db
     database_url: str = f"sqlite:///{DATA_DIR / 'mindtrace.db'}"

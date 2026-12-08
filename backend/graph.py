@@ -137,7 +137,7 @@ preferences(沟通偏好), personality_traits(人格特质), coping_style(应对
 # 这里不再硬编码 CBT 阶段提示词；CBT_NEXT / CBT_STAGE_GUIDE 仅作为内置回落基线保留。
 
 # 流派 B 的并行信号评估：只产出信号，不决定节点，也不输出用户回复。
-FY_ASSESS_SYS = """你是流派 B 的本轮信号评估器。只输出一个 JSON 对象，不输出其它文字。
+FY_ASSESS_SYS_LEGACY = """你是流派 B 的本轮信号评估器。只输出一个 JSON 对象，不输出其它文字。
 字段：user_intent(vent/understand/relief/solve/unclear), consent(true/false/null),
 refused, wants_end, info_sufficient, gap_value(0~1), burden(0~1),
 domain_ids(数组，元素为 {id,confidence,needs_verify}),
@@ -148,6 +148,34 @@ communication_difficulty, rationale。
 attention_executive/peer_relationship。
 只根据用户本轮表达和已给记录判断；不诊断、不贴标签、不推断没有说过的危险信息，
 也不决定咨询节点。"""
+
+# V1.1 框架 §6「追问与停止标准」的可执行口径。只收窄信号语义，不改 nodes.json
+# 拓扑：N1→N5 / N2→N4 / N2→N5 都对应 §3 的节点转移标准，配置本身合规。
+FY_ASSESS_SYS_BALANCED = FY_ASSESS_SYS_LEGACY + """
+
+【info_sufficient 的判定口径 —— 指「相对下一步动作的充分性」，不是信息量多少】
+判 true 需同时满足三点：
+1. 本轮最困扰的点 / 想要什么已经明确；
+2. 已能据此确定一个低风险支持动作，或形成一个可向用户核实的暂时理解；
+3. 再缺的信息不会改变上面这个选择。
+以下情况判 false：只描述了一件具体事件而没说要什么；只是宣泄情绪或复述细节；
+答非所问、只是补了一个新细节但缺口没缩小。
+但也不得把「没有提到」当作「没有发生」：不要为了结构完整而逐项盘问，
+把仍缺的部分交给 gap_value 和 unknowns，不臆测。
+以下情况即使信息不多也判 true（避免矫枉过正）：
+- 用户明确要建议/办法且目标清楚，可直接提供低风险选项；
+- 已确认事实与已问维度足够，再问只会重复；
+- 只想倾诉、疲惫、抗拒或拒绝：这些由 user_intent / refused / burden 表达，
+  不要用 info_sufficient=false 把用户留在追问链。
+
+【gap_value 的判定口径】再问一个主问题对「下一步支持选择」的边际价值：
+高(>=0.5)=确实有个缺口会改变下一步，值得追问；
+低(<0.5)=再问也只得到重复或背景细节，应停止追问转入支持。
+与 info_sufficient 分工：前者判「再问一句值不值」，后者判「能否进入下一步」。
+两者都不采用固定轮数作为标准。"""
+
+# 兼容旧引用；实际提示词由 fy_assess_node 按生效模式选择。
+FY_ASSESS_SYS = FY_ASSESS_SYS_LEGACY
 
 _FY_REFUSAL_PATTERNS = ("别问了", "不要再问", "不想回答", "不想说", "先别问",
                         "停一下", "停下来", "不想聊")
@@ -708,7 +736,10 @@ def fy_assess_node(state: AgentState) -> dict[str, Any]:
         f"用户本轮表达：{text}"
     )
     try:
-        assessment = structured(FyAssessment, FY_ASSESS_SYS, user_prompt,
+        assess_sys = (FY_ASSESS_SYS_BALANCED
+                      if get_settings().fy_info_mode == "balanced"
+                      else FY_ASSESS_SYS_LEGACY)
+        assessment = structured(FyAssessment, assess_sys, user_prompt,
                                 thinking=False)
     except Exception:  # noqa: BLE001  评估失败时用保守信号，不臆测
         assessment = FyAssessment()
@@ -774,6 +805,9 @@ def fy_router_node(state: AgentState) -> dict[str, Any]:
         **{"from": prev, "to": node},
         next_hint=route["next_hint"], reason=route["reason"],
         config_version=route["config_version"],
+        info_sufficient=bool(sig.get("info_sufficient")),
+        gap_value=float(sig.get("gap_value") or 0),
+        user_intent=str(sig.get("user_intent") or ""),
     )
     return {
         "fy_node": node, "fy_prev_node": prev, "fy_node_turns": turns,

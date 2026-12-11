@@ -137,6 +137,13 @@ body {
   vertical-align: text-bottom; animation: blink 1s steps(2) infinite; margin-left: 3px; }
 @keyframes blink { 50% { opacity: 0; } }
 .msg-meta { display: flex; gap: 10px; font-size: 11px; color: var(--muted); margin-top: 4px; }
+.turn-cut { border: 0; background: none; padding: 0; font-size: 11px;
+  color: var(--muted); text-decoration: underline dotted; cursor: pointer; }
+.turn-cut:hover { color: #b91c1c; }
+.turn-cut-warn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 10px; padding: 9px 12px; font-size: 12px; color: #b91c1c;
+  background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; }
+.turn-cut-msg { margin-bottom: 8px; font-size: 12px; color: var(--muted); }
 
 .composer { display: flex; gap: 10px; padding: 12px; border-top: 1px solid var(--line); }
 .composer textarea {

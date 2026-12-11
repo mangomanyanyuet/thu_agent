@@ -120,6 +120,10 @@ class Settings(BaseSettings):
     # tiny / base / small：int8 权重约 75MB / 145MB / 460MB，越小中文识别率越低
     asr_model_size: str = os.getenv("ASR_MODEL_SIZE", "small")
 
+    # ---- 尾部截断擦除（L2.5）：关掉后 /api/privacy/erase 只接受整会话擦除 ----
+    turn_erase_enabled: bool = os.getenv(
+        "MINDTRACE_TURN_ERASE", "1").lower() not in ("0", "false", "no")
+
     # ---- 账号体系（演示级，见 auth.py 顶部的安全说明）----
     # 是否要求登录才能访问 /api/*（关闭则退回"客户端自报 user_id"的 demo 模式）
     require_auth: bool = os.getenv("REQUIRE_AUTH", "1").lower() in ("1", "true", "yes")

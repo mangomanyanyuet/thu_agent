@@ -21,6 +21,10 @@ export default function ChatView({ userId, sessionId, sessions = [], ensureSessi
   const [activeSid, setActiveSid] = useState(sessionId)
   const [switchingSchool, setSwitchingSchool] = useState(false)
   const [schoolError, setSchoolError] = useState('')
+  // L2.5 尾部截断：待确认的起始轮号 / 处理中 / 反馈
+  const [turnCut, setTurnCut] = useState(null)
+  const [turnCutBusy, setTurnCutBusy] = useState(false)
+  const [turnCutMsg, setTurnCutMsg] = useState('')
   const listRef = useRef(null)
 
   const currentSid = activeSid || sessionId
@@ -44,6 +48,7 @@ export default function ChatView({ userId, sessionId, sessions = [], ensureSessi
     if (streamingRef.current) return // 流式输出中，别用历史快照盖掉正在生成的气泡
     setMessages(
       rows.map((r) => ({
+        id: r.id,
         role: r.role,
         content: r.content,
         emotion: r.emotion,
@@ -247,12 +252,47 @@ export default function ChatView({ userId, sessionId, sessions = [], ensureSessi
     }
   }
 
+  // 轮号 = 第 n 条 user 消息，与后端 message / checkpoint.turn 口径一致
+  let userTurn = 0
+  const turnNos = messages.map((m) => (m.role === 'user' ? ++userTurn : null))
+
+  const doTurnCut = async (n) => {
+    if (!sessionId || turnCutBusy) return
+    setTurnCutBusy(true); setTurnCutMsg('')
+    try {
+      const out = await api.eraseSession(userId, sessionId, 'UI 尾部截断', n)
+      setTurnCutMsg(`已回退到第 ${out.kept_turns} 轮（原有 ${out.total_turns} 轮）`)
+      setTurnCut(null)
+      await loadMessages(sessionId)
+      await loadWorkflowState(sessionId)
+      refresh?.()
+    } catch (e) {
+      setTurnCutMsg(`截断失败：${String(e.message || e)}`)
+    } finally {
+      setTurnCutBusy(false)
+    }
+  }
+
   const risk = live ? RISK_META[live.risk_level] || RISK_META.none : null
   const emo = live?.emotion?.primary_emotion ? EMOTION_META[live.emotion.primary_emotion] : null
 
   return (
     <div className="chat-layout">
       <section className="chat-main">
+        {turnCut != null && (
+          <div className="turn-cut-warn">
+            <span>
+              将删除第 <b>{turnCut}</b> 轮及之后的全部病人陈述与 agent 回答，
+              并重置节点状态、重算每日记录。会话本身保留。
+            </span>
+            <button className="btn tiny danger" disabled={turnCutBusy}
+              onClick={() => doTurnCut(turnCut)}>
+              {turnCutBusy ? '处理中…' : '确认截断'}
+            </button>
+            <button className="btn tiny ghost" onClick={() => setTurnCut(null)}>取消</button>
+          </div>
+        )}
+        {turnCutMsg && <div className="turn-cut-msg">{turnCutMsg}</div>}
         <div className="msg-list" ref={listRef}>
           {messages.length === 0 && (
             <div className="empty">
@@ -269,6 +309,13 @@ export default function ChatView({ userId, sessionId, sessions = [], ensureSessi
               </div>
               {m.role === 'user' && (
                 <div className="msg-meta">
+                  {turnNos[i] != null && (
+                    <button className="turn-cut"
+                      title={`删除第 ${turnNos[i]} 轮及之后的所有轮次`}
+                      onClick={() => setTurnCut(turnNos[i])}>
+                      第 {turnNos[i]} 轮 · 从此轮起删除
+                    </button>
+                  )}
                   {m.emotion && EMOTION_META[m.emotion] && (
                     <span>{EMOTION_META[m.emotion].emoji} {EMOTION_META[m.emotion].label}</span>
                   )}

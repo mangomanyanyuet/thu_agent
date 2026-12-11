@@ -121,11 +121,14 @@ export const api = {
       body: JSON.stringify({ school }),
     }),
   listSessions: (userId) => req(`/sessions/${encodeURIComponent(userId)}`),
-  // L2 整会话擦除（后端同时重置节点状态、重算当日记录、清空该用户长期画像）
-  eraseSession: (userId, sessionId, reason = '') =>
+  // L2 整会话擦除 / L2.5 尾部截断（fromTurn 非空时删除该轮及之后，会话保留）
+  eraseSession: (userId, sessionId, reason = '', fromTurn = null) =>
     req('/privacy/erase', {
       method: 'POST',
-      body: JSON.stringify({ user_id: userId, session_id: sessionId, reason }),
+      body: JSON.stringify({
+        user_id: userId, session_id: sessionId, reason,
+        ...(fromTurn != null ? { from_turn: fromTurn } : {}),
+      }),
     }),
   messages: (sid) => req(`/messages/${sid}`),
   overview: (userId) => req(`/overview/${encodeURIComponent(userId)}`),

@@ -151,8 +151,14 @@ def _rebuild_chat_daily(conn: sqlite3.Connection, uid: str, days: list[str]) -> 
     return out
 
 
-def _purge_trace_files(session_id: str) -> dict:
-    """按 session_id 过滤重写 jsonl 事件文件（原子替换）。"""
+def _purge_trace_files(session_id: str, from_turn: int | None = None,
+                       cut_ts: str = "") -> dict:
+    """按 session_id（可加轮次下界）过滤重写 jsonl 事件文件（原子替换）。
+
+    from_turn=None 时等价于整会话擦除，保持逐字一致的行为。
+    """
+    from tracer import _erase_hit
+
     out = {"files": 0, "lines_removed": 0}
     d = traces_dir()
     if not d.exists():
@@ -172,7 +178,7 @@ def _purge_trace_files(session_id: str) -> dict:
             except Exception:  # noqa: BLE001 坏行原样保留
                 kept.append(line)
                 continue
-            if ev.get("session_id") == session_id:
+            if _erase_hit(ev, session_id, from_turn, cut_ts):
                 removed += 1
             else:
                 kept.append(line)
@@ -187,11 +193,12 @@ def _purge_trace_files(session_id: str) -> dict:
     return out
 
 
-def _purge_memory(session_id: str) -> dict:
+def _purge_memory(session_id: str, from_turn: int | None = None,
+                  cut_ts: str = "") -> dict:
     out = {"tracer_events": 0, "patient_dropped": False}
     try:
         import tracer
-        out["tracer_events"] = tracer.purge(session_id)
+        out["tracer_events"] = tracer.purge(session_id, from_turn, cut_ts)
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -328,6 +335,239 @@ def erase_session(session_id: str, actor: str = "", reason: str = "",
         "profile_policy": profile_policy, "actor": actor,
         "reset_fields": list(RESET_STATE_FIELDS) if reset_state else [],
         "counts": counts,
+    }
+
+
+
+# ------------------------------------------------------- 尾部截断擦除（L2.5）
+# 裁剪保留 checkpoint 时只留这些 channel：其余都是跨轮累积的派生状态
+# （rolling_summary 实测含被删轮原话、risk_level 是 keep_max 单调、
+#  fy_record/risk_evidence/emotion/facts 无逐轮溯源），逐字段清洗既难穷举
+#  又无法证明 L2，因此统一重置为「剩余历史消息 + 零状态」。
+CKPT_KEEP_CHANNELS = ("messages", "user_id", "session_id", "school", "turn")
+
+
+def _ts_floor(ts: str, slack_sec: int = 2) -> str:
+    """cut_ts 减 slack_sec：audit_trace / risk_flag 的 ts 与 message.ts 有 0~2s 偏差。"""
+    from datetime import datetime, timedelta
+
+    try:
+        return (datetime.fromisoformat(ts) - timedelta(seconds=slack_sec)).isoformat()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _turn_cutpoint(conn: sqlite3.Connection, session_id: str,
+                    from_turn: int) -> dict:
+    """定位第 from_turn 轮的切点：user 消息 id / ts 与该会话总轮数。
+
+    轮次口径与主库一致：role='user' 的第 n 条即第 n 轮；checkpoint 的
+    channel_values.messages 只存 HumanMessage，长度恒等于 turn。
+    """
+    rows = conn.execute(
+        "SELECT id, ts FROM message WHERE session_id=? AND role='user' ORDER BY id ASC",
+        (session_id,),
+    ).fetchall()
+    n = len(rows)
+    if n == 0:
+        raise KeyError("会话没有可截断的轮次")
+    if not isinstance(from_turn, int) or isinstance(from_turn, bool) \
+            or from_turn < 1 or from_turn > n:
+        raise ValueError(f"from_turn 必须在 1..{n} 之间，当前 {from_turn}")
+    cut = rows[from_turn - 1]
+    return {"total_turns": n, "cut_id": cut["id"], "cut_ts": cut["ts"] or ""}
+
+
+def _truncate_checkpoints(session_id: str, from_turn: int) -> dict:
+    """保留 turn < from_turn 的 checkpoint 前缀，并裁剪前缀末态。
+
+    SqliteSaver 的 get_tuple 取该 thread 最新 checkpoint；只删主库消息
+    会让旧 checkpoint 里累积的 HumanMessage 与派生状态复活，所以必须
+    同时清 checkpoints 与 writes（按 checkpoint_id 连带，避免悬挂写）。
+    """
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+    ser = JsonPlusSerializer()
+    out = {"ckpt_checkpoints": 0, "ckpt_writes": 0, "ckpt_kept": 0,
+           "ckpt_kept_turns": [], "ckpt_last_trimmed": 0}
+    k = sqlite3.connect(ckpt_db(), timeout=30)
+    k.row_factory = sqlite3.Row
+    try:
+        k.execute("PRAGMA busy_timeout=30000")
+        k.execute("BEGIN")
+        rows = k.execute(
+            "SELECT checkpoint_id, type, checkpoint FROM checkpoints WHERE thread_id=?",
+            (session_id,),
+        ).fetchall()
+        keep: list[tuple[str, dict, int]] = []
+        for r in rows:
+            try:
+                obj = ser.loads_typed((r["type"], r["checkpoint"]))
+                cv = obj.get("channel_values", {}) or {}
+                t = cv.get("turn")
+                if t is None:
+                    t = len(cv.get("messages", []) or [])
+                if int(t) < from_turn:
+                    keep.append((r["checkpoint_id"], obj, int(t)))
+            except Exception:  # noqa: BLE001  解析不了的 checkpoint 保守丢弃
+                continue
+        keep_ids = [x[0] for x in keep]
+        if keep_ids:
+            ph = ",".join("?" * len(keep_ids))
+            out["ckpt_checkpoints"] = _del(
+                k, f"DELETE FROM checkpoints WHERE thread_id=? "
+                   f"AND checkpoint_id NOT IN ({ph})", (session_id, *keep_ids))
+            out["ckpt_writes"] = _del(
+                k, f"DELETE FROM writes WHERE thread_id=? "
+                   f"AND checkpoint_id NOT IN ({ph})", (session_id, *keep_ids))
+        else:
+            out["ckpt_checkpoints"] = _del(
+                k, "DELETE FROM checkpoints WHERE thread_id=?", (session_id,))
+            out["ckpt_writes"] = _del(
+                k, "DELETE FROM writes WHERE thread_id=?", (session_id,))
+        out["ckpt_kept"] = len(keep_ids)
+        out["ckpt_kept_turns"] = sorted({x[2] for x in keep})
+
+        if keep:
+            # 前缀里 (turn, checkpoint_id) 最大者即 SqliteSaver 会恢复的末态
+            cid, obj, _ = max(keep, key=lambda x: (x[2], x[0]))
+            cv = obj.get("channel_values", {}) or {}
+            before = len(cv)
+            obj["channel_values"] = {
+                c: cv[c] for c in CKPT_KEEP_CHANNELS if c in cv}
+            names = set(obj["channel_values"])
+            if isinstance(obj.get("channel_versions"), dict):
+                obj["channel_versions"] = {
+                    c: v for c, v in obj["channel_versions"].items() if c in names}
+            if isinstance(obj.get("versions_seen"), dict):
+                obj["versions_seen"] = {
+                    n: {c: v for c, v in sub.items() if c in names}
+                    for n, sub in obj["versions_seen"].items() if isinstance(sub, dict)}
+            if isinstance(obj.get("updated_channels"), list):
+                obj["updated_channels"] = [
+                    c for c in obj["updated_channels"] if c in names]
+            typ, data = ser.dumps_typed(obj)
+            k.execute(
+                "UPDATE checkpoints SET type=?, checkpoint=? "
+                "WHERE thread_id=? AND checkpoint_id=?",
+                (typ, data, session_id, cid))
+            out["ckpt_last_trimmed"] = before - len(obj["channel_values"])
+        k.commit()
+    except Exception:
+        k.rollback()
+        raise
+    finally:
+        k.close()
+    return out
+
+
+def preview_turn(session_id: str, from_turn: int) -> dict:
+    """尾部截断的 dry-run 预览，不写任何数据。"""
+    c = sqlite3.connect(f"file:{main_db()}?mode=ro", uri=True)
+    c.row_factory = sqlite3.Row
+    try:
+        cut = _turn_cutpoint(c, session_id, from_turn)
+        floor = _ts_floor(cut["cut_ts"])
+        out = {"session_id": session_id, "from_turn": from_turn, **cut,
+               "main": {}, "checkpoint": {}}
+        out["main"]["message"] = _row_count(
+            c, "SELECT 1 FROM message WHERE session_id=? AND id>=?",
+            (session_id, cut["cut_id"]))
+        for t in ("audit_trace", "risk_flag", "diary_entry"):
+            out["main"][t] = _row_count(
+                c, f"SELECT 1 FROM {t} WHERE session_id=? AND ts>=?",
+                (session_id, floor)) if floor else 0
+    finally:
+        c.close()
+    k = sqlite3.connect(f"file:{ckpt_db()}?mode=ro", uri=True)
+    try:
+        out["checkpoint"]["checkpoints"] = _row_count(
+            k, "SELECT 1 FROM checkpoints WHERE thread_id=?", (session_id,))
+        out["checkpoint"]["writes"] = _row_count(
+            k, "SELECT 1 FROM writes WHERE thread_id=?", (session_id,))
+    finally:
+        k.close()
+    return out
+
+
+def erase_turn(session_id: str, from_turn: int, actor: str = "", reason: str = "",
+               expected_user_id: str | None = None,
+               dry_run: bool = False) -> dict:
+    """尾部截断擦除（L2.5）：删除第 from_turn 轮及之后，会话主体保留。
+
+    与 erase_session 的差别：session 行保留（school 不变），只回退轮次与状态。
+    from_turn=1 时清空全部轮次，得到「空壳会话」，可继续对话。
+    """
+    conn = sqlite3.connect(main_db(), timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=30000")
+    try:
+        ensure_log_table(conn)
+        sess = conn.execute("SELECT * FROM session WHERE id=?", (session_id,)).fetchone()
+        if sess is None:
+            return {"ok": True, "already_erased": True, "session_id": session_id,
+                    "level": "L2.5", "counts": {}}
+        uid = sess["user_id"]
+        if expected_user_id is not None and uid != expected_user_id:
+            raise PermissionError("无权擦除该会话")
+        cut = _turn_cutpoint(conn, session_id, from_turn)
+        cut_id, cut_ts = cut["cut_id"], cut["cut_ts"]
+        floor = _ts_floor(cut_ts)
+        days = sorted({r[0][:10] for r in conn.execute(
+            "SELECT ts FROM message WHERE session_id=? AND id>=? AND ts!=''",
+            (session_id, cut_id)).fetchall()})
+        if dry_run:
+            return preview_turn(session_id, from_turn)
+
+        counts: dict[str, int] = {}
+        conn.execute("BEGIN")
+        try:
+            counts["message"] = _del(
+                conn, "DELETE FROM message WHERE session_id=? AND id>=?",
+                (session_id, cut_id))
+            for t in ("audit_trace", "risk_flag", "diary_entry"):
+                counts[t] = _del(
+                    conn, f"DELETE FROM {t} WHERE session_id=? AND ts>=?",
+                    (session_id, floor)) if floor else 0
+            # 整会话聚合无逐轮溯源：删掉让引擎下次从空状态重建
+            counts["fy_record"] = _del(
+                conn, "DELETE FROM fy_record WHERE session_id=?", (session_id,))
+            # session 行保留，但末轮派生状态必须重置
+            counts["session_reset"] = _del(
+                conn, "UPDATE session SET summary='', cbt_stage='none', "
+                      "last_risk='none', interrupted=0 WHERE id=?", (session_id,))
+            daily = _rebuild_chat_daily(conn, uid, days)
+            counts["daily_record_rebuilt"] = daily["rebuilt"]
+            counts["daily_record_removed"] = daily["removed"]
+            sets = ", ".join(f"{f}='[]'" for f in PROFILE_LIST_FIELDS)
+            counts["user_profile_cleared"] = _del(
+                conn, f"UPDATE user_profile SET {sets} WHERE user_id=?", (uid,))
+            counts["from_turn"] = from_turn
+            counts["kept_turns"] = from_turn - 1
+            conn.execute(
+                "INSERT INTO erasure_log(session_id,user_id,actor,level,reset_state,"
+                "profile_policy,counts_json,reason,ts) VALUES(?,?,?,?,?,?,?,?,?)",
+                (session_id, uid, actor, "L2.5", 1, "clear",
+                 json.dumps(counts, ensure_ascii=False), reason[:200], _now()),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()
+
+    counts.update(_truncate_checkpoints(session_id, from_turn))
+    tf = _purge_trace_files(session_id, from_turn, floor)
+    counts["trace_files"] = tf["files"]
+    counts["trace_lines_removed"] = tf["lines_removed"]
+    counts.update(_purge_memory(session_id, from_turn, floor))
+
+    return {
+        "ok": True, "already_erased": False, "session_id": session_id,
+        "user_id": uid, "level": "L2.5", "from_turn": from_turn,
+        "kept_turns": from_turn - 1, "total_turns": cut["total_turns"],
+        "actor": actor, "counts": counts,
     }
 
 

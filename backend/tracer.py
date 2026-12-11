@@ -217,17 +217,40 @@ def turn_end(session_id: str, turn: int, latency_ms: int, reply_len: int,
 
 
 # ------------------------------------------------------------------ 擦除
-def purge(session_id: str) -> int:
-    """从内存环形缓冲移除指定会话的全部事件，返回移除条数。
+def _erase_hit(ev: dict, session_id: str, from_turn: int | None = None,
+               cut_ts: str = "") -> bool:
+    """整会话擦除 / 尾部截断共用的事件命中口径（erasure.py 也复用）。
 
-    供 L2 会话擦除调用：/api/trace/events 读的就是这块缓冲，
-    只清落盘文件不够，界面与后续 recent() 查询仍会带回原话。
+    绝大多数事件带 turn；phase.transition / school.switch /
+    session.finalize 不带，用 ts 兜底，否则原话可能留在事件流里。
+    """
+    if ev.get("session_id") != session_id:
+        return False
+    if from_turn is None:
+        return True
+    t = ev.get("turn")
+    if isinstance(t, bool):
+        return bool(cut_ts) and str(ev.get("ts", ""))[:19] >= cut_ts[:19]
+    if isinstance(t, int):
+        return t >= from_turn
+    if isinstance(t, str) and t.isdigit():
+        return int(t) >= from_turn
+    return bool(cut_ts) and str(ev.get("ts", ""))[:19] >= cut_ts[:19]
+
+
+def purge(session_id: str, from_turn: int | None = None,
+          cut_ts: str = "") -> int:
+    """从内存环形缓冲移除指定会话的全部 / 指定轮次起的事件。
+
+    供 L2 会话擦除与 L2.5 尾部截断调用：/api/trace/events 读的就是
+    这块缓冲，只清落盘文件不够，界面与后续 recent() 查询仍会带回原话。
     """
     global _buffer
     with _lock:
         before = len(_buffer)
         _buffer = deque(
-            (e for e in _buffer if e.get("session_id") != session_id), maxlen=500)
+            (e for e in _buffer
+             if not _erase_hit(e, session_id, from_turn, cut_ts)), maxlen=500)
         return before - len(_buffer)
 
 

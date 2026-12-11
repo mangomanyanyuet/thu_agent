@@ -873,7 +873,7 @@ input[type='file']::file-selector-button:hover { border-color: var(--primary); c
 .suggest:active { transform: scale(.995); }
 
 .home-actions {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 18px;
 }
 .act {
   display: flex; flex-direction: column; align-items: center; gap: 6px;

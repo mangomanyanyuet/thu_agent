@@ -43,8 +43,8 @@ export default function HomeView({ onNavigate, onStartChat }) {
         <button className="act" onClick={() => onNavigate?.('diary')}>
           <span className="act-ic">📔</span><span>我的日记</span>
         </button>
-        <button className="act" onClick={() => onNavigate?.('pro')}>
-          <span className="act-ic">⚙️</span><span>专业版</span>
+        <button className="act" onClick={() => onNavigate?.('companion')}>
+          <span className="act-ic">🎥</span><span>视频语音陪伴</span>
         </button>
       </div>
 

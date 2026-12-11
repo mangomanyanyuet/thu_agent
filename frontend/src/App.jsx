@@ -15,10 +15,12 @@ import DiaryView from './views/DiaryView.jsx'
 import { RISK_META } from './theme.js'
 import { mediaDiagnosis } from './env.js'
 
-// 专业版（原有能力）保留为一层，纯文字首页为默认入口
-const PRO_TABS = [
-  { key: 'companion', label: '视频语音陪伴', comp: CompanionView },
+// 单一入口：所有能力平铺在同一导航下，不再区分版本。
+const SECTIONS = [
+  { key: 'home', label: '首页', comp: HomeView },
   { key: 'chat', label: '对话', comp: ChatView },
+  { key: 'companion', label: '视频语音陪伴', comp: CompanionView },
+  { key: 'diary', label: '我的日记', comp: DiaryView },
   { key: 'daily', label: '每日记录', comp: DailyView },
   { key: 'scale', label: '量表', comp: ScaleView },
   { key: 'profile', label: '画像与趋势', comp: ProfileView },
@@ -30,9 +32,8 @@ const PRO_TABS = [
 
 export default function App() {
   const [auth, setAuth] = useState(() => session.get())
-  const [view, setView] = useState('home')   // home | chat | diary | pro
+  const [section, setSection] = useState('home')
   const [chatSeed, setChatSeed] = useState(null) // 从首页带进文字对话的首句 {text, key}
-  const [tab, setTab] = useState('companion') // 专业版内部 tab
   const [sessionId, setSessionId] = useState(localStorage.getItem('mt_sid') || '')
   const [overview, setOverview] = useState(null)
   const [health, setHealth] = useState(null)
@@ -54,7 +55,7 @@ export default function App() {
 
   useEffect(() => {
     const onUnauth = () => setAuth({ token: '', user_id: '', username: '' })
-    const onGotoTuning = () => { setView('pro'); setTab('tuning') }
+    const onGotoTuning = () => { setSection('tuning') }
     window.addEventListener('mt:unauthorized', onUnauth)
     window.addEventListener('mt:goto-tuning', onGotoTuning)
     return () => {
@@ -99,13 +100,13 @@ export default function App() {
     session.clear(); localStorage.removeItem('mt_sid')
     setSessionId(''); setOverview(null); setSessions([]); setLiveRisk('')
     setAuth({ token: '', user_id: '', username: '' })
-    setView('home'); setTab('companion')
+    setSection('home')
   }
 
-  // 首页首句直达文字对话：只切视图，发送与流式回复由 ChatView 负责
+  // 首页首句直达文字对话：只切导航，发送与流式回复由 ChatView 负责
   const startChat = useCallback((seed) => {
     setChatSeed(seed?.text ? { ...seed, key: ++seedKeyRef.current } : null)
-    setView('chat')
+    setSection('chat')
   }, [])
 
   if (!auth.token || !auth.user_id) {
@@ -121,41 +122,30 @@ export default function App() {
     refresh: refreshOverview, onRisk: setLiveRisk,
   }
 
-  // 顶部账号条（所有视图共用，做得比原控制台简洁）
-  const accountBar = (compact) => (
-    <div className={compact ? 'mini-top' : 'topbar'}>
-      <div className="brand" onClick={() => setView('home')} style={{ cursor: 'pointer' }}>
+  const accountBar = () => (
+    <div className="topbar">
+      <div className="brand" onClick={() => setSection('home')} style={{ cursor: 'pointer' }}>
         <span className="logo">MT</span>
-        {!compact && <div><h1>MindTrace</h1><p>你的情绪陪伴助手</p></div>}
+        <div><h1>MindTrace</h1><p>你的情绪陪伴助手</p></div>
       </div>
       <div className="controls">
         <div className="who">
           <span className="who-avatar">{(auth.username || '?')[0].toUpperCase()}</span>
-          {!compact && <div className="who-text"><b>{auth.username}</b></div>}
+          <div className="who-text"><b>{auth.username}</b></div>
         </div>
-        {view !== 'home' && (
-          <button className="btn ghost" onClick={() => setView('home')}>首页</button>
-        )}
-        {compact && view === 'pro' && (
-          <button className="btn ghost" onClick={() => setView('home')}>返回简洁版</button>
-        )}
-        {!compact && (
-          <>
-            <span className="badge" style={{ color: risk.color, background: risk.bg }}>
-              当前风险：{risk.label}
-            </span>
-            {health && <span className="badge subtle">LLM: {health.llm_provider}</span>}
-          </>
-        )}
+        <span className="badge" style={{ color: risk.color, background: risk.bg }}>
+          当前风险：{risk.label}
+        </span>
+        {health && <span className="badge subtle">LLM: {health.llm_provider}</span>}
         <button className="btn ghost" onClick={handleLogout}>登出</button>
       </div>
     </div>
   )
 
-  // 语音/视频提示只对专业版的陪伴页有意义；简洁版已是纯文字
+  // 语音/视频提示只对陪伴页有意义
   const mediaNotice = !mediaDiag.ok && (
     <div className="media-notice">
-      <b>⚠ 专业版语音与视频不可用</b>：{mediaDiag.reason}。
+      <b>⚠ 语音与视频不可用</b>：{mediaDiag.reason}。
       {httpsHint && (
         <> 请用 HTTPS 打开：<a href={httpsHint} target="_blank" rel="noreferrer">{httpsHint}</a>
           （证书自签，提示"不安全"时选"继续访问"）；纯文字对话不受影响。</>
@@ -164,57 +154,40 @@ export default function App() {
     </div>
   )
 
+  // 只有这三项需要额外 props；childProps 是各组件 props 的超集，多余项被 React 忽略。
+  const extra = {
+    home: {
+      onNavigate: (t) => (t === 'chat' ? startChat() : setSection(t)),
+      onStartChat: startChat,
+    },
+    chat: { initial: chatSeed },
+    diary: { onBack: () => setSection('home') },
+  }
+  const Active = SECTIONS.find((s) => s.key === section)?.comp || HomeView
+
   return (
     <div className="app">
-      {accountBar(view !== 'pro')}
+      {accountBar()}
 
-      {view === 'pro' && mediaNotice}
+      {section === 'companion' && mediaNotice}
 
-      {view === 'home' && (
-        <main className="content">
-          <HomeView
-            {...childProps}
-            onNavigate={(t) => (t === 'chat' ? startChat() : setView(t))}
-            onStartChat={startChat}
-          />
-        </main>
-      )}
+      <nav className="tabs">
+        {SECTIONS.map((s) => (
+          <button key={s.key}
+            className={section === s.key ? 'tab active' : 'tab'}
+            onClick={() => setSection(s.key)}>
+            {s.label}
+            {s.key === 'review' && overview?.risk_flags?.filter(
+              (f) => !f.handled && ['moderate', 'high', 'imminent'].includes(f.level)).length > 0 && (
+              <span className="dot" />
+            )}
+          </button>
+        ))}
+      </nav>
 
-      {view === 'chat' && (
-        <main className="content">
-          <ChatView {...childProps} initial={chatSeed} />
-        </main>
-      )}
-
-      {view === 'diary' && (
-        <main className="content">
-          <DiaryView userId={userId} onBack={() => setView('home')} />
-        </main>
-      )}
-
-      {view === 'pro' && (
-        <>
-          <nav className="tabs">
-            {PRO_TABS.map((t) => (
-              <button key={t.key}
-                className={tab === t.key ? 'tab active' : 'tab'}
-                onClick={() => setTab(t.key)}>
-                {t.label}
-                {t.key === 'review' && overview?.risk_flags?.filter(
-                  (f) => !f.handled && ['moderate', 'high', 'imminent'].includes(f.level)).length > 0 && (
-                  <span className="dot" />
-                )}
-              </button>
-            ))}
-          </nav>
-          <main className="content">
-            {(() => {
-              const Active = PRO_TABS.find((t) => t.key === tab).comp
-              return <Active {...childProps} />
-            })()}
-          </main>
-        </>
-      )}
+      <main className="content">
+        <Active {...childProps} {...(extra[section] || {})} />
+      </main>
 
       <footer className="footnote">
         本系统为技术演示骨架，不提供医疗诊断。紧急情况请拨打

@@ -107,7 +107,8 @@ def _rebuild_chat_daily(conn: sqlite3.Connection, uid: str, days: list[str]) -> 
         if rec is None:
             continue
         msgs = conn.execute(
-            "SELECT role, content, emotion, risk_level, ts FROM message m "
+            "SELECT m.role, m.content, m.emotion, m.risk_level, m.ts, "
+            "m.session_id FROM message m "
             "JOIN session s ON s.id=m.session_id "
             "WHERE s.user_id=? AND substr(m.ts,1,10)=? ORDER BY m.id ASC",
             (uid, day),
@@ -134,8 +135,13 @@ def _rebuild_chat_daily(conn: sqlite3.Connection, uid: str, days: list[str]) -> 
             summary += f"；主导情绪 {dominant}"
         if risk != "none":
             summary += f"；最高风险 {risk}"
+        # L2：溯源必须只指向仍存在的会话，否则顶栏会标出"已沉淀"
+        # 但每日记录里已无该会话内容。
+        sids = list(dict.fromkeys(
+            str(m["session_id"]) for m in msgs if m["session_id"]))
         na = {"source": "chat", "turns": len(users),
-              "emotion_distribution": dist, "risk_level": risk}
+              "emotion_distribution": dist, "risk_level": risk,
+              "session_ids": sids}
         conn.execute(
             "UPDATE daily_record SET transcript=?, narrative=?, "
             "narrative_analysis=?, modality_summary=? WHERE id=?",

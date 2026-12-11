@@ -4,9 +4,11 @@ import { api } from '../api.js'
 /**
  * 每日记录（只读）。
  *
- * 数据源已统一为「视频语音陪伴」会话 —— 会话结束时后端自动沉淀为当日记录，
- * 这里不再提供单独的自述/语音输入。这样避免两套输入口径不一致，
- * 用户也只需要一个入口。
+ * 这里是「用户 + 日期 + 来源」的日级聚合，不是会话列表：
+ * 文字对话由记忆写回自动沉淀（source=chat）、「视频语音陪伴」收尾沉淀
+ * （source=companion），另有演示种子与主动上报的历史数据。
+ * 同一天多次会话会合并成一条，因此与顶栏会话下拉不是一一对应；
+ * 每条记录展开后可查看来源会话并跳转到顶栏会话选择器。
  */
 const TREND_META = {
   up: { text: '上升', cls: 'trend-up', icon: '↑' },
@@ -14,12 +16,24 @@ const TREND_META = {
   down: { text: '下降', cls: 'trend-down', icon: '↓' },
 }
 
+const SOURCE_META = {
+  chat: { text: '对话自动沉淀', cls: 'ok' },
+  companion: { text: '陪伴会话', cls: '' },
+  legacy: { text: '演示 / 上报数据', cls: 'subtle' },
+}
+
+const sourceOf = (na) => {
+  if (na?.source === 'chat') return SOURCE_META.chat
+  if (na?.source === 'companion') return SOURCE_META.companion
+  return SOURCE_META.legacy
+}
+
 const EMOJI = {
   平静: '😌', 愉悦: '🙂', 焦虑: '😰', 低落: '😢',
   烦躁: '😠', 疲惫: '🥱', 紧张: '😬', 惊讶: '😮',
 }
 
-export default function DailyView({ userId, overview }) {
+export default function DailyView({ userId, overview, onPickSession }) {
   const [records, setRecords] = useState([])
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
@@ -52,8 +66,10 @@ export default function DailyView({ userId, overview }) {
       <div className="card">
         <h3>每日记录</h3>
         <p className="muted">
-          每次「视频语音陪伴」结束后会自动沉淀为一条当日记录。
-          这里不再需要单独填写 —— 陪伴会话就是唯一输入入口。
+          每日记录按「用户 + 日期 + 来源」聚合：文字对话经记忆写回自动沉淀，
+          「视频语音陪伴」结束时沉淀，另有演示种子与主动上报的历史数据。
+          同一天多次会话会合并，所以这里与顶栏的会话下拉不是一一对应；
+          展开记录可查看来源会话，点击会话可跳转查看。
         </p>
         <button className="btn ghost" onClick={load}>刷新</button>
       </div>
@@ -97,12 +113,22 @@ export default function DailyView({ userId, overview }) {
         {err && <div className="voice-err">{err}</div>}
         {loading && <p className="muted">加载中…</p>}
         {!loading && records.length === 0 && (
-          <p className="muted">暂无记录。去做一次「视频语音陪伴」，结束后会自动出现在这里。</p>
+          <p className="muted">
+            暂无记录。完成一轮文字对话或一次「视频语音陪伴」，
+            且会谈正常走到记忆写回后即可出现在这里。
+          </p>
         )}
 
         {records.map((r) => {
           const na = r.narrative_analysis || {}
-          const isCompanion = na.source === 'companion'
+          const sm = sourceOf(na)
+          // 兼容旧陪伴记录的单数 session_id；只有 ses_* 在顶栏会话下拉里，
+          // 陪伴会话是 cmp_*，不在 session 表，不能作为跳转目标。
+          const sids = Array.isArray(na.session_ids)
+            ? na.session_ids.filter((x) => typeof x === 'string' && x)
+            : (na.session_id ? [na.session_id] : [])
+          const chatSids = sids.filter((x) => x.startsWith('ses_'))
+          const otherSids = sids.filter((x) => !x.startsWith('ses_'))
           const open = expanded === r.id
           return (
             <div
@@ -112,7 +138,7 @@ export default function DailyView({ userId, overview }) {
             >
               <div className="daily-head">
                 <b>{r.date}</b>
-                {isCompanion && <span className="chip">陪伴会话</span>}
+                <span className={`chip ${sm.cls}`}>{sm.text}</span>
                 {na.dominant_emotion && (
                   <span className="chip">
                     {EMOJI[na.dominant_emotion] || ''} {na.dominant_emotion}
@@ -140,6 +166,39 @@ export default function DailyView({ userId, overview }) {
 
               {open && (
                 <div className="daily-detail">
+                  <div className="daily-src">
+                    <b>来源会话</b>
+                    {sids.length > 0 ? (
+                      <span className="muted small">
+                        关联 {sids.length} 次会话（日级聚合，多条会话合并为一条记录）
+                      </span>
+                    ) : (
+                      <span className="muted small">
+                        {sm === SOURCE_META.legacy
+                          ? '历史数据无会话溯源（演示种子或主动上报）'
+                          : '该日无剩余关联会话（可能已被擦除）'}
+                      </span>
+                    )}
+                    {(chatSids.length > 0 || otherSids.length > 0) && (
+                      <div className="session-links">
+                        {chatSids.map((sid) => (
+                          <button key={sid} className="btn tiny ghost"
+                            title="在顶栏会话下拉中选中，并跳转到对话页查看"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onPickSession?.(sid)
+                            }}>
+                            {sid.slice(0, 12)}… ↗
+                          </button>
+                        ))}
+                        {otherSids.map((sid) => (
+                          <span key={sid} className="chip subtle" title="陪伴会话不在顶栏会话下拉中">
+                            {sid}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   {r.narrative && (
                     <div className="daily-narrative">{r.narrative}</div>
                   )}

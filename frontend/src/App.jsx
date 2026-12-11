@@ -145,6 +145,10 @@ export default function App() {
   }
 
   const currentSession = (sessions || []).find((s) => s.id === sessionId)
+  // 未沉淀且被风险审核挂起 / 标记为中断：给出可操作的放行提示，
+  // 而不是让用户以为「每日记录漏了」。
+  const currentPending = !!currentSession && !currentSession.has_daily &&
+    (currentSession.interrupted || currentSession.pending_review)
   const latestRisk = liveRisk || currentSession?.last_risk || 'none'
   const risk = RISK_META[latestRisk] || RISK_META.none
 
@@ -175,9 +179,18 @@ export default function App() {
             {sessions.map((s) => (
               <option key={s.id} value={s.id}>
                 {(s.started_at || '').slice(5, 16)} · {s.id.slice(0, 12)} · {s.school}
+                · {s.has_daily ? '已沉淀' : '未沉淀'}
               </option>
             ))}
           </select>
+        )}
+        {currentPending && (
+          <span className="settle-hint">
+            该会话未沉淀每日记录：可能被风险审核挂起，
+            <button className="link-btn" onClick={() => setSection('review')}>
+              去人工审核台放行
+            </button>后刷新
+          </span>
         )}
         {!eraseConfirm ? (
           <button className="btn ghost danger" disabled={!sessionId || eraseBusy}
@@ -211,7 +224,7 @@ export default function App() {
     </div>
   )
 
-  // 只有这三项需要额外 props；childProps 是各组件 props 的超集，多余项被 React 忽略。
+  // 以下视图需要额外 props；childProps 是各组件 props 的超集，多余项被 React 忽略。
   const extra = {
     home: {
       onNavigate: (t) => (t === 'chat' ? startChat() : setSection(t)),
@@ -219,6 +232,8 @@ export default function App() {
     },
     chat: { initial: chatSeed },
     diary: { onBack: () => setSection('home') },
+    // 每日记录展开来源会话后跳转：选中顶栏会话并切到对话页
+    daily: { onPickSession: (sid) => { selectSession(sid); setSection('chat') } },
   }
   const Active = SECTIONS.find((s) => s.key === section)?.comp || HomeView
 

@@ -261,6 +261,38 @@ def find_daily_record(user_id: str, day: str, source: str = "") -> DailyRecord |
     return None
 
 
+def daily_session_index(user_id: str | None = None) -> dict[str, list[str]]:
+    """每日记录 → 会话的反向索引：{session_id: [date, ...]}。
+
+    session_ids 与 source/session_id 同层放在 narrative_analysis 里；
+    演示种子与 App 主动上报产生的旧记录没有该键，兼容单数 session_id。
+    用 _lj 在 Python 侧解析（已有容错），不依赖 SQL JSON1 对脏数据的行为，
+    也不受 /api/daily 的 limit 影响 —— 标注需要全量口径。
+    """
+    sql = "SELECT date, narrative_analysis FROM daily_record"
+    args: list[Any] = []
+    if user_id:
+        sql += " WHERE user_id=?"
+        args.append(user_id)
+    with tx() as c:
+        rows = c.execute(sql, args).fetchall()
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        na = _lj(r["narrative_analysis"], {})
+        if not isinstance(na, dict):
+            continue
+        sids = na.get("session_ids") or []
+        if isinstance(sids, str):
+            sids = [sids]
+        if not isinstance(sids, (list, tuple)):
+            sids = []
+        if na.get("session_id"):
+            sids = list(sids) + [na["session_id"]]
+        for sid in dict.fromkeys(str(x) for x in sids if x):
+            out.setdefault(sid, []).append(r["date"])
+    return out
+
+
 def update_daily_record(r: DailyRecord) -> None:
     """就地更新一条已有记录（同日多次陪伴合并用）。"""
     with tx() as c:

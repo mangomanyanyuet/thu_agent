@@ -548,8 +548,27 @@ def switch_session_school(session_id: str, req: SchoolSwitchRequest, user_id: st
 
 @app.get(f"{settings.api_prefix}/sessions/{{user_id}}")
 def sessions_of(user_id: str):
-    from storage import list_sessions
-    return [s.__dict__ for s in list_sessions(user_id)]
+    """会话列表 + 每日记录沉淀状态（顶栏会话选择器对齐可见性）。
+
+    has_daily 由 daily_record.narrative_analysis.session_ids 反查，
+    不受 /api/daily 的 limit 影响；pending_review 标出被风险审核挂起、
+    因而还没走到 memory_writer 的会话（这类会话不会沉淀每日记录）。
+    """
+    from storage import daily_session_index, list_risk_flags, list_sessions
+    idx = daily_session_index(user_id)
+    pending = {
+        f.session_id for f in list_risk_flags(
+            user_id=user_id, unhandled_only=True, min_level=2, limit=500)
+        if f.session_id and f.session_id != "daily"
+    }
+    out = []
+    for s in list_sessions(user_id):
+        d = s.__dict__
+        d["has_daily"] = s.id in idx
+        d["daily_dates"] = idx.get(s.id, [])
+        d["pending_review"] = s.id in pending
+        out.append(d)
+    return out
 
 
 @app.get(f"{settings.api_prefix}/messages/{{session_id}}")

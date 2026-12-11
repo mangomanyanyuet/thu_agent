@@ -147,6 +147,8 @@ def _narrative_analysis(st: SessionState, narrative: str,
         # ---- 陪伴会话特有：直接带三层报告的结论，供上下文消费 ----
         "source": "companion",
         "session_id": st.session_id,
+        # 与 chat 链路统一的多会话溯源数组；同日合并时取并集
+        "session_ids": [st.session_id],
         "dominant_emotion": t1.get("dominant_emotion") or "",
         "secondary_emotion": t1.get("secondary_emotion") or "",
         "avg_valence": t2.get("avg_valence"),
@@ -314,6 +316,11 @@ def merge_daily_record(old: DailyRecord, new: DailyRecord) -> DailyRecord:
     evidence = list(dict.fromkeys(
         (oa.get("risk_evidence") or []) + (na.get("risk_evidence") or [])))
 
+    # 兼容旧记录只带单数 session_id 的情况，再做去重并集
+    def _ids(d: dict) -> list[str]:
+        return ([str(d["session_id"])] if d.get("session_id") else []) + [
+            str(x) for x in (d.get("session_ids") or []) if x]
+
     merged_na = dict(na)          # 新会话的结论为准
     merged_na.update({
         "themes": themes,
@@ -323,6 +330,7 @@ def merge_daily_record(old: DailyRecord, new: DailyRecord) -> DailyRecord:
         "duration_sec": round((oa.get("duration_sec") or 0)
                               + (na.get("duration_sec") or 0), 1),
         "sessions": (oa.get("sessions") or 1) + 1,
+        "session_ids": list(dict.fromkeys(_ids(oa) + _ids(na))),
         # 文本统计基于合并后的全文
         "pos_hits": sum(narrative.count(w) for w in POSITIVE_WORDS),
         "neg_hits": sum(narrative.count(w) for w in NEGATIVE_WORDS),

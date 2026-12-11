@@ -91,7 +91,8 @@ def load_risk_context(user_id: str, limit: int = 5) -> str:
 
 
 def persist_daily_from_chat(
-    user_id: str, text: str, emotion: dict | None = None, risk_level: str = ""
+    user_id: str, text: str, emotion: dict | None = None,
+    risk_level: str = "", session_id: str = ""
 ) -> None:
     """把普通文字对话沉淀为当日记录。
 
@@ -103,6 +104,10 @@ def persist_daily_from_chat(
 
     同日多次对话合并为一条（source=chat），不堆多条。
     摘要走规则生成，不额外增加一次 LLM 调用。
+
+    session_id 写入 narrative_analysis.session_ids（同日多会话去重累积），
+    供「每日记录 ↔ 顶栏会话下拉」对齐可见性；L2 擦除后由
+    erasure._rebuild_chat_daily 从剩余消息重建，避免溯源指向已删会话。
     """
     from datetime import date
 
@@ -136,7 +141,14 @@ def persist_daily_from_chat(
     prev_t = (rec.transcript if rec else "") or ""
     transcript = (prev_t + ("\n" if prev_t else "") + text.strip())[-_MAX:]
 
-    na.update(turns=turns, emotion_distribution=dist, risk_level=risk)
+    # 会话溯源：与 companion 的 session_ids 同一口径，放在 narrative_analysis 内，
+    # 不新增物理列（避免 DDL 迁移 + dataclass + 6 处存储函数同时改）。
+    sids = [str(x) for x in (na.get("session_ids") or []) if x]
+    if session_id and str(session_id) not in sids:
+        sids.append(str(session_id))
+
+    na.update(turns=turns, emotion_distribution=dist, risk_level=risk,
+              session_ids=sids)
 
     summary = f"对话 {turns} 轮"
     if dominant:

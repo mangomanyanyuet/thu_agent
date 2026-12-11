@@ -981,6 +981,7 @@ def memory_writer_node(state: AgentState) -> dict[str, Any]:
             emotion=state.get("emotion", {}),
             risk_level=["none", "low", "moderate", "high", "imminent"][
                 min(final_level(state), 4)],
+            session_id=sid,
         )
     except Exception:  # noqa: BLE001  记录失败不能影响本轮回复
         pass

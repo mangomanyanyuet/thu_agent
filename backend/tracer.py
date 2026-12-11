@@ -216,6 +216,21 @@ def turn_end(session_id: str, turn: int, latency_ms: int, reply_len: int,
         reply_len=reply_len, crisis=crisis, degraded=degraded)
 
 
+# ------------------------------------------------------------------ 擦除
+def purge(session_id: str) -> int:
+    """从内存环形缓冲移除指定会话的全部事件，返回移除条数。
+
+    供 L2 会话擦除调用：/api/trace/events 读的就是这块缓冲，
+    只清落盘文件不够，界面与后续 recent() 查询仍会带回原话。
+    """
+    global _buffer
+    with _lock:
+        before = len(_buffer)
+        _buffer = deque(
+            (e for e in _buffer if e.get("session_id") != session_id), maxlen=500)
+        return before - len(_buffer)
+
+
 # ------------------------------------------------------------------ 查询
 def recent(limit: int = 100, kind: str = "", session_id: str = "") -> list[dict]:
     with _lock:

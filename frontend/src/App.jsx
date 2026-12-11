@@ -40,6 +40,9 @@ export default function App() {
   const [sessions, setSessions] = useState([])
   const [liveRisk, setLiveRisk] = useState('')
   const [error, setError] = useState('')
+  const [eraseBusy, setEraseBusy] = useState(false)
+  const [eraseConfirm, setEraseConfirm] = useState(false)
+  const [eraseMsg, setEraseMsg] = useState('')
   const [mediaDiag] = useState(() => mediaDiagnosis())
   const creatingRef = useRef(null)
   const seedKeyRef = useRef(0)
@@ -95,6 +98,34 @@ export default function App() {
     return creatingRef.current
   }, [sessionId, userId, refreshOverview])
 
+  // 会话选择器：切换历史会话，或擦除后清空当前会话。
+  // 必须显式清 mt_sid —— 原 useEffect 只在 sessionId 非空时写入，
+  // 不清会让 ensureSession() 继续返回已删的 sid，导致 /api/chat 404。
+  const selectSession = useCallback((sid) => {
+    setSessionId(sid)
+    if (sid) localStorage.setItem('mt_sid', sid)
+    else localStorage.removeItem('mt_sid')
+    setLiveRisk('')
+    setEraseConfirm(false)
+    setEraseMsg('')
+  }, [])
+
+  const doErase = async () => {
+    if (!sessionId || eraseBusy) return
+    const target = sessionId
+    setEraseBusy(true); setEraseMsg('')
+    try {
+      const out = await api.eraseSession(userId, target, 'UI 擦除当前会话')
+      setEraseMsg(`已擦除会话 ${target.slice(0, 12)}…（${out.level}，节点状态已重置）`)
+      selectSession('')
+      await refreshOverview()
+    } catch (e) {
+      setEraseMsg(`擦除失败：${String(e.message || e)}`)
+    } finally {
+      setEraseBusy(false); setEraseConfirm(false)
+    }
+  }
+
   const handleLogout = async () => {
     try { await api.logout() } catch { /* ignore */ }
     session.clear(); localStorage.removeItem('mt_sid')
@@ -137,6 +168,32 @@ export default function App() {
           当前风险：{risk.label}
         </span>
         {health && <span className="badge subtle">LLM: {health.llm_provider}</span>}
+        {sessions.length > 0 && (
+          <select className="session-pick" aria-label="选择会话"
+            value={sessionId || ''} onChange={(e) => selectSession(e.target.value)}>
+            <option value="">（选择历史会话）</option>
+            {sessions.map((s) => (
+              <option key={s.id} value={s.id}>
+                {(s.started_at || '').slice(5, 16)} · {s.id.slice(0, 12)} · {s.school}
+              </option>
+            ))}
+          </select>
+        )}
+        {!eraseConfirm ? (
+          <button className="btn ghost danger" disabled={!sessionId || eraseBusy}
+            onClick={() => setEraseConfirm(true)}>擦除当前会话</button>
+        ) : (
+          <>
+            <span className="erase-warn">
+              将抹除该会话的全部记录，并清空本用户长期画像、重算当日记录
+            </span>
+            <button className="btn danger" disabled={eraseBusy} onClick={doErase}>
+              {eraseBusy ? '擦除中…' : '确认擦除'}
+            </button>
+            <button className="btn ghost" onClick={() => setEraseConfirm(false)}>取消</button>
+          </>
+        )}
+        {eraseMsg && <span className="erase-msg">{eraseMsg}</span>}
         <button className="btn ghost" onClick={handleLogout}>登出</button>
       </div>
     </div>

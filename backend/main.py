@@ -1106,6 +1106,38 @@ def health():
             "require_auth": settings.require_auth}
 
 
+class EraseRequest(BaseModel):
+    user_id: str
+    session_id: str
+    reason: str = ""
+
+
+@app.post(f"{settings.api_prefix}/privacy/erase")
+def privacy_erase(req: EraseRequest, request: Request):
+    """整会话擦除（L2）：删除本次/历史会话的全部落点并重置节点状态。
+
+    鉴权：中间件已保证 body 的 user_id 与登录身份一致；这里再校验
+    session.user_id 归属，避免用本人身份擦掉别人的会话（IDOR）。
+    """
+    import erasure
+
+    cur = require_user(request)
+    if not cur.get("user_id"):
+        raise HTTPException(403, "擦除会话需要登录身份")
+    try:
+        return erasure.erase_session(
+            req.session_id, actor=cur["user_id"], reason=req.reason,
+            level="L2", reset_state=True, profile_policy="clear",
+            expected_user_id=cur["user_id"],
+        )
+    except KeyError:
+        raise HTTPException(404, "会话不存在或已擦除")
+    except PermissionError:
+        raise HTTPException(403, "无权擦除该会话")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
 @app.on_event("startup")
 def on_startup():
     """建演示账号 + 清理过期 token。失败不影响服务启动。"""

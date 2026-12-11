@@ -39,7 +39,7 @@ export default function ChatView({ userId, sessionId, sessions = [], ensureSessi
   const [simOut, setSimOut] = useState(null)
 
   const loadMessages = useCallback(async (sid) => {
-    if (!sid) return
+    if (!sid) { setMessages([]); return }
     const rows = await api.messages(sid)
     if (streamingRef.current) return // 流式输出中，别用历史快照盖掉正在生成的气泡
     setMessages(
@@ -57,7 +57,7 @@ export default function ChatView({ userId, sessionId, sessions = [], ensureSessi
   }, [sessionId, loadMessages])
 
   const loadWorkflowState = useCallback(async (sid) => {
-    if (!sid) return
+    if (!sid) { setWorkflowEvents([]); return }
     const [protocolData, eventData, fyData] = await Promise.all([
       api.protocol().catch(() => null),
       api.traceEvents(500).catch(() => ({ events: [] })),

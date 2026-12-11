@@ -775,7 +775,12 @@ input[type='file']::file-selector-button:hover { border-color: var(--primary); c
 
 /* ---------- 陪伴会话 ---------- */
 .cmp { display: grid; grid-template-columns: 300px 1fr; gap: 14px; align-items: start; }
-@media (max-width: 900px) { .cmp { grid-template-columns: 1fr; } }
+.cmp.has-side { grid-template-columns: 300px minmax(0, 1fr) 340px; }
+@media (max-width: 1200px) {
+  .cmp.has-side { grid-template-columns: 260px minmax(0, 1fr); }
+  .cmp.has-side > .side { grid-column: 1 / -1; }
+}
+@media (max-width: 900px) { .cmp, .cmp.has-side { grid-template-columns: 1fr; } }
 
 .cmp-video {
   position: relative; background: #0f172a; border-radius: var(--radius);

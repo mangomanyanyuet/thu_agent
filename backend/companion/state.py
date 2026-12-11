@@ -37,6 +37,15 @@ def session_cfg() -> dict:
         return {}
 
 
+def default_school() -> str:
+    """陪伴会话的默认流派跟随全局执行参数；软依赖，单测可直接 import。"""
+    try:
+        from config import get_settings, normalize_school
+        return normalize_school(get_settings().default_school, "cbt")
+    except Exception:  # noqa: BLE001
+        return "cbt"
+
+
 def wrap_up_at() -> int:
     return int(session_cfg().get("wrap_up_at", WRAP_UP_AT))
 
@@ -83,6 +92,22 @@ class SessionState:
         # 用户一整轮都没开口时也要能计时，所以初值为会话创建时刻而非 None。
         self._last_activity_ts: float = self.started_at
         self._silence_prompted = 0        # 本轮已提示过几次
+        # ---- 会谈进度旁路状态（companion/workflow_bridge.py 维护）----
+        # 与 Phase 并存但语义不同：Phase 是时间/风险相位，这里是会谈节点/阶段。
+        self.school = default_school()
+        self.fy_node = ""
+        self.fy_prev_node = ""
+        self.fy_node_turns = 0
+        self.fy_signals: dict = {}
+        self.fy_route: dict = {}
+        self.fy_record: dict = {}       # 只累积 asked_dims，不伪造 confirmed_facts
+        self.pack_id = ""
+        self.pack_step = 0
+        self.cbt_stage = ""
+        self.stage_turns = 0
+        # 陪伴 LLM 情绪输出与回复是同一次调用，本轮判定只能取上一轮的 intensity。
+        self.last_emotion_intensity = 5.0
+        self.intensity_source = "default"
 
     # ---------------- 计时 ----------------
     @property
@@ -152,6 +177,9 @@ class SessionState:
             "idle_stage": self.idle_stage,
             "idle_sec": round(self.seconds_since_user(), 1),
             "risk_level": self.risk_level,
+            "school": self.school,
+            "fy_node": self.fy_node,
+            "cbt_stage": self.cbt_stage,
             "modality": self.modality,
             "degradation_notes": self.degradation_notes,
         }

@@ -61,6 +61,13 @@ class Settings(BaseSettings):
     fy_route_mode: str = os.getenv(
         "MINDTRACE_FY_ROUTE_MODE", "balanced").strip().lower()
 
+    # ---- 陪伴会话是否对齐主链会谈进度（可观测 + 回复引导）----
+    # 1：/api/companion/*/turn 每轮旁路跑与主链同口径的 fy 判定或 cbt 阶段决策，
+    #     写 fy.node / protocol.decision 事件并把节点块注入陪伴回复提示词（默认）。
+    # 0：陪伴侧逐字回到旧行为，不产生任何进度事件、不新增 LLM 调用。
+    companion_fy: bool = os.getenv(
+        "MINDTRACE_COMPANION_FY", "1").lower() not in ("0", "false", "no")
+
     # ---- 存储 ----
     # 用 sqlite:///path 或 postgresql://user:pwd@host/db
     database_url: str = f"sqlite:///{DATA_DIR / 'mindtrace.db'}"

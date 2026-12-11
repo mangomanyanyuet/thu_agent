@@ -102,6 +102,8 @@ SELF_CARE_TIPS = {
 
 class CompanionEngine:
     def __init__(self, state: SessionState):
+        self._bridge_meta: dict = {}
+        self._last_risk_channels: dict = {}
         self.s = state
 
     # ---------------------------------------------------------------- 开场
@@ -199,6 +201,18 @@ class CompanionEngine:
         if risk_ev:
             s.risk_evidence.extend([e for e in risk_ev if e not in s.risk_evidence])
 
+        # ---- 4.5) 会谈进度旁路判定（可关；与主链同口径）----
+        # 必须在生成回复之前：产出的节点块要注入本轮 system。
+        from . import workflow_bridge
+
+        bridge = workflow_bridge.run(
+            s, user_text, fused, risk_lvl, s.risk_level, turn_id,
+            s.last_emotion_intensity, s.intensity_source,
+            incongruent=self._incongruent(fused))
+        bridge_meta = {k: v for k, v in bridge.items() if k != "block"}
+        self._bridge_meta = bridge_meta
+        self._last_risk_channels = risk_ch
+
         # ---- 5) 生成回复 ----
         if risk_lvl == "high":
             s.phase = Phase.CRISIS
@@ -209,12 +223,16 @@ class CompanionEngine:
         if risk_lvl == "watch" and s.risk_level == "none":
             s.risk_level = "watch"
 
-        reply, llm_emotion = self._generate_reply(turn_id, fused)
+        reply, llm_emotion = self._generate_reply(
+            turn_id, fused, extra_system=bridge.get("block", ""))
 
         # ---- 5.5) 用 LLM 判定的文本情绪重新融合 ----
         # 关键词结果只用于生成时的"倾听参考"（必须同步可得）；
         # 真正记入报告与每日记录的，优先用 LLM 判定。
         if llm_emotion:
+            # 供下一轮的旁路判定使用（本轮判定发生在本次调用之前）。
+            s.last_emotion_intensity = float(llm_emotion.get("intensity") or 5.0)
+            s.intensity_source = "llm_emotion"
             t_label = llm_emotion["label"]
             t_conf = llm_emotion["confidence"]
             tv = llm_emotion["valence"]
@@ -253,10 +271,13 @@ class CompanionEngine:
             },
             "risk_level": s.risk_level,
             "should_finish": s.phase in (Phase.DONE, Phase.CRISIS),
+            "risk_channels": risk_ch,
+            "bridge": bridge_meta,
         }
 
     # ---------------------------------------------------------------- 生成
-    def _generate_reply(self, turn_id: int, fused: dict) -> tuple[str, dict | None]:
+    def _generate_reply(self, turn_id: int, fused: dict,
+                        extra_system: str = "") -> tuple[str, dict | None]:
         """生成回复，同时让模型隐式输出本轮用户的文本情绪判定。
 
         返回 (reply, emotion)。emotion 为 None 表示解析失败，
@@ -293,6 +314,11 @@ class CompanionEngine:
         if self._incongruent(fused):
             system += ("\n【注意】用户的言语内容与表情/语气可能存在不一致，"
                        "请温和地多给一点空间，不要直接指出矛盾。")
+
+        # 会谈节点/阶段块（旁路桥接），与主链一样放在 system 末尾。
+        # 关闭桥接时 extra_system 为空，提示词逐字不变。
+        if extra_system:
+            system += "\n\n" + extra_system
 
         # 重复守卫：上一轮说过一模一样的话，加一条约束重试一次
         prev_assistant = [m["content"] for m in s.history if m["role"] == "assistant"]
@@ -360,6 +386,9 @@ class CompanionEngine:
             "channels": None,
             "fused": None,
             "turn_id": self.s.turn_count,
+            # 危机轮在 4.5 步已跑过旁路判定（safety_branch，零额外 LLM 调用）
+            "bridge": self._bridge_meta,
+            "risk_channels": self._last_risk_channels,
         }
 
     # ---------------------------------------------------------------- 风险

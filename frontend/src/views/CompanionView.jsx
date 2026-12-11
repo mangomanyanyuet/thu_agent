@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
+import WorkflowProgress from './WorkflowProgress.jsx'
+import { RISK_META } from '../theme.js'
 import VoiceRecorder from '../VoiceRecorder.jsx'
 import ReportView from './ReportView.jsx'
 import { createFaceSampler, loadFaceModel } from '../faceAnalyzer.js'
@@ -30,6 +32,14 @@ export default function CompanionView({ userId, refresh, onRisk }) {
   const [faceReady, setFaceReady] = useState(false)
   const [faceOn, setFaceOn] = useState(false)
   const [quality, setQuality] = useState(null)
+  // 会谈进度与判定卡片：数据源是陪伴 turn 返回的 meta + /api/trace/events
+  const [live, setLive] = useState(null)
+  const [workflowEvents, setWorkflowEvents] = useState([])
+  const [workflowProtocol, setWorkflowProtocol] = useState(null)
+  const [fyStatus, setFyStatus] = useState(null)
+  const [school, setSchool] = useState('fy')
+  const [schoolError, setSchoolError] = useState('')
+  const [switchingSchool, setSwitchingSchool] = useState(false)
   const [checking, setChecking] = useState(false)
   const [consent, setConsent] = useState({
     understood_ai: false, consent_media: false, adult_confirmed: false,
@@ -92,6 +102,8 @@ export default function CompanionView({ userId, refresh, onRisk }) {
     try {
       const r = await api.companionStart(userId)
       setSid(r.session_id)
+      if (r.school) setSchool(r.school)
+      setLive(null)
       const c = await api.companionConsent(r.session_id, consent)
       setPhase(c.phase)
       setStep('quality')
@@ -207,9 +219,11 @@ export default function CompanionView({ userId, refresh, onRisk }) {
         face: faceSnap,
       })
       setPhase(r.phase)
+      if (r.meta) setLive(r.meta)
       setMsgs((m) => [...m, { role: 'assistant', content: r.reply }])
       setVoice(null)
       setVoiceKey((k) => k + 1)
+      await loadWorkflowState()
       // 陪伴会话是 cmp_*，不写 session 表，顶部徽章只能靠这里上报
       onRisk?.(r.risk_level || '')
       if (r.should_finish) await finish()
@@ -217,6 +231,36 @@ export default function CompanionView({ userId, refresh, onRisk }) {
       setErr(String(e.message || e))
     } finally {
       setBusy(false)
+    }
+  }
+
+  // 与 ChatView 同口径：进度条只读事件流，不推断阶段。
+  const loadWorkflowState = useCallback(async () => {
+    const [protocolData, eventData, fyData] = await Promise.all([
+      api.protocol().catch(() => null),
+      api.traceEvents(500).catch(() => ({ events: [] })),
+      api.fyStatus().catch(() => null),
+    ])
+    if (protocolData) setWorkflowProtocol(protocolData)
+    if (fyData) setFyStatus(fyData)
+    setWorkflowEvents(eventData?.events || [])
+  }, [])
+
+  useEffect(() => { if (sid) loadWorkflowState() }, [sid, loadWorkflowState])
+
+  const switchSchool = async (nextSchool) => {
+    if (!sid || nextSchool === school || switchingSchool) return
+    setSwitchingSchool(true)
+    setSchoolError('')
+    try {
+      const r = await api.companionSwitchSchool(sid, nextSchool)
+      setSchool(r.school || nextSchool)
+      setLive(null)
+      await loadWorkflowState()
+    } catch (e) {
+      setSchoolError(`流派切换失败：${e.message || e}`)
+    } finally {
+      setSwitchingSchool(false)
     }
   }
 
@@ -287,7 +331,7 @@ export default function CompanionView({ userId, refresh, onRisk }) {
         finishResult={finishResult}
         onRestart={() => {
           setStep('consent'); setMsgs([]); setReport(null)
-          setFinishResult(null); setElapsed(0); setSid('')
+          setFinishResult(null); setElapsed(0); setSid(''); setLive(null)
           onRisk?.('none')
         }}
       />
@@ -297,7 +341,7 @@ export default function CompanionView({ userId, refresh, onRisk }) {
   const turnCount = msgs.filter((m) => m.role === 'user').length
 
   return (
-    <div className="cmp">
+    <div className={step === 'talking' ? 'cmp has-side' : 'cmp'}>
       {(step === 'quality' || step === 'talking') && (
         <div className="cmp-video">
           <video ref={videoRef} muted playsInline />
@@ -417,6 +461,109 @@ export default function CompanionView({ userId, refresh, onRisk }) {
 
         {err && <div className="voice-err">{err}</div>}
       </div>
+
+      {step === 'talking' && (
+        <aside className="side">
+          <WorkflowProgress
+            live={live}
+            protocol={workflowProtocol}
+            fyStatus={fyStatus}
+            events={workflowEvents}
+            sessionId={sid}
+            school={school}
+            onSchoolChange={switchSchool}
+            switching={switchingSchool}
+            error={schoolError}
+          />
+          <div className="card">
+            <h3>本轮实时判定</h3>
+            {!live && <p className="muted">发送一轮后显示</p>}
+            {live && (
+              <>
+                <div className="kv">
+                  <span>风险等级</span>
+                  <strong style={{ color: (RISK_META[live.risk_level] || RISK_META.none).color }}>
+                    {(RISK_META[live.risk_level] || RISK_META.none).label}
+                  </strong>
+                </div>
+                <div className="kv"><span>会谈流派</span><strong>{live.school_label}</strong></div>
+                <div className="kv">
+                  <span>{live.school === 'fy' ? '当前节点' : '会谈阶段'}</span>
+                  <strong>{live.node_label || live.cbt_stage || '-'}</strong>
+                </div>
+                {live.school === 'fy' && (
+                  <>
+                    <div className="kv">
+                      <span>节点转移</span>
+                      <strong>{live.fy_prev_node || '入口'} → {live.fy_node || '本轮未推进'}</strong>
+                    </div>
+                    {live.node_reason && (
+                      <div className="kv"><span>路由原因</span><strong>{live.node_reason}</strong></div>
+                    )}
+                    {live.hit_rule && (
+                      <div className="kv"><span>命中规则</span><strong>{live.hit_rule}</strong></div>
+                    )}
+                  </>
+                )}
+                <div className="kv"><span>情绪强度</span><strong>{live.emotion?.intensity ?? '-'}/10</strong></div>
+                {live.intensity_source && (
+                  <p className="workflow-footnote">
+                    强度来源：{live.intensity_source === 'llm_emotion'
+                      ? '上一轮陪伴 LLM 情绪输出（与回复同一次调用）' : '默认值（首轮）'}。
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+
+          {live?.channels && (
+            <div className="card">
+              <h3>风险通道（陪伴侧口径）</h3>
+              {Object.entries(live.channels).map(([k, v]) => {
+                const lvl = v?.level == null ? null
+                  : ['none', 'low', 'moderate', 'high', 'imminent'][v.level]
+                const meta = lvl ? RISK_META[lvl] : null
+                return (
+                  <div className="channel" key={k}>
+                    <span className="chan-name">
+                      {k === 'rule' ? '规则' : k === 'model' ? '模型'
+                        : k === 'multimodal' ? '多模态' : '量表'}
+                    </span>
+                    <span className="chip" style={meta ? { color: meta.color, background: meta.bg } : undefined}>
+                      {meta ? meta.label : '未评估'}
+                    </span>
+                    <span className="chan-ev">
+                      {v?.evidence || (meta ? '' : '陪伴会话不接该通道')}
+                    </span>
+                  </div>
+                )
+              })}
+              {live.risk_evidence?.length > 0 && (
+                <div className="evidence">
+                  <b>证据（已写入 risk_flag）</b>
+                  <ul>{live.risk_evidence.map((e, i) => <li key={i}>{e}</li>)}</ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {live?.crisis_mode && live.hotlines?.length > 0 && (
+            <div className="card crisis">
+              <h3>⚠ 危机干预已触发</h3>
+              <ul className="hotlines">
+                {live.hotlines.map((h) => (
+                  <li key={h.number}><span>{h.name}</span><b>{h.number}</b></li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <p className="workflow-footnote">
+            陪伴会话保留知情同意、环境检测、音视频采集、静默收尾与三层报告；
+            流式回复、逐轮擦除、人工审核放行、病人模拟与会话选择器属于文字对话链路，此处不适用。
+          </p>
+        </aside>
+      )}
     </div>
   )
 }

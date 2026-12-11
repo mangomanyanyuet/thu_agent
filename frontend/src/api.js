@@ -106,6 +106,10 @@ export const api = {
     req(`/companion/${sid}/finish`, { method: 'POST' }),
   companionAbort: (sid) =>
     req(`/companion/${sid}/abort`, { method: 'POST' }),
+  companionSwitchSchool: (sid, school) =>
+    req(`/companion/${sid}/school`, {
+      method: 'POST', body: JSON.stringify({ school }),
+    }),
   // ---- 病人模拟（测试用，受后端 ENABLE_PATIENT_SIM 控制）----
   simProfiles: () => req('/sim/profiles'),
   simTurn: (payload) =>

@@ -1203,12 +1203,61 @@ def on_startup():
 
 
 # ================================================================== 陪伴会话
+_COMPANION_RISK_NUM = {"none": 0, "watch": 1, "high": 3}
+_FIVE_LEVELS = ["none", "low", "moderate", "high", "imminent"]
+
+
+def _companion_meta(st, out: dict) -> dict:
+    """把陪伴侧的 3 档/3 通道口径映射成前端进度与判定卡片可读的 meta。
+
+    不伪造陪伴没有的信号：量表通道恒为「未评估」，context_stats 留空。
+    """
+    bridge = out.get("bridge") or {}
+    risk_ch = out.get("risk_channels") or {}
+    num = _COMPANION_RISK_NUM.get(out.get("risk_level") or "none", 0)
+    ch = {}
+    for key, name in (("rule", "规则"), ("model", "模型"),
+                      ("multimodal", "多模态"), ("scale", "量表")):
+        raw = risk_ch.get(name)
+        ch[key] = ({"level": _COMPANION_RISK_NUM.get(raw, 0), "evidence": ""}
+                   if raw in _COMPANION_RISK_NUM else
+                   {"level": None, "evidence": "未评估"})
+    fused = out.get("fused") or {}
+    school = bridge.get("school") or st.school
+    return {
+        "school": school,
+        "school_label": ("流派 B（信号驱动节点）" if school == "fy"
+                         else "流派 A（声明式方案）"),
+        "risk_level": _FIVE_LEVELS[num],
+        "risk_evidence": list(getattr(st, "risk_evidence", []) or []),
+        "channels": ch,
+        "emotion": {"primary_emotion": fused.get("label", ""),
+                    "intensity": getattr(st, "last_emotion_intensity", 5.0)},
+        "fy_node": bridge.get("fy_node", ""),
+        "fy_prev_node": bridge.get("fy_prev_node", ""),
+        "node_label": bridge.get("node_label", ""),
+        "fy_next_node": bridge.get("next_hint", ""),
+        "node_reason": bridge.get("node_reason", ""),
+        "hit_rule": bridge.get("hit_rule", ""),
+        "cbt_stage": bridge.get("cbt_stage", ""),
+        "stage_label": bridge.get("node_label", ""),
+        "protocol_name": ("流派 B · fy" if school == "fy" else "当前生效方案"),
+        "hotlines": out.get("hotlines") or [],
+        "crisis_mode": out.get("phase") == "crisis",
+        "bridge_enabled": bool(bridge.get("bridge_enabled")),
+        "intensity_source": bridge.get("intensity_source", ""),
+        "context_stats": {},
+        "companion_bridge": True,
+    }
+
+
 @app.post(f"{settings.api_prefix}/companion/start")
 def companion_start(req: CompanionStart):
     """创建一次 5 分钟陪伴会话。"""
     import companion.service as cs
     st = cs.create_session(req.user_id)
-    return {"session_id": st.session_id, "phase": st.phase.value}
+    return {"session_id": st.session_id, "phase": st.phase.value,
+            "school": st.school}
 
 
 @app.post(f"{settings.api_prefix}/companion/{{session_id}}/consent")
@@ -1256,7 +1305,30 @@ def companion_turn(session_id: str, req: CompanionTurn):
     out["should_wrap_up"] = eng.s.should_wrap_up()
     if eng.s.risk_level != "none":
         cs.persist_risk(eng.s)
+    out["meta"] = _companion_meta(eng.s, out)
     return out
+
+
+@app.post(f"{settings.api_prefix}/companion/{{session_id}}/school")
+def companion_switch_school(session_id: str, req: SchoolSwitchRequest):
+    """切换陪伴会话的会谈流派；只改内存态指针，不重置两套引擎各自状态。"""
+    import companion.service as cs
+    import tracer
+
+    st = cs.get(session_id)
+    if not st:
+        raise HTTPException(404, "会话不存在")
+    old = st.school
+    if old == req.school:
+        return {"session_id": session_id, "school": old}
+    st.school = req.school
+    # 与 /api/sessions/{sid}/school 同事件口径，WorkflowProgress 会按最近
+    # 一次切换截断旧轨迹，避免串台。
+    tracer.log(
+        "school.switch", f"会谈流派 {old} → {req.school}",
+        session_id=session_id, user_id=st.user_id,
+        **{"from": old, "to": req.school}, bridge="companion")
+    return {"session_id": session_id, "school": st.school}
 
 
 @app.get(f"{settings.api_prefix}/companion/{{session_id}}/silence")

@@ -119,6 +119,9 @@ class Settings(BaseSettings):
     asr_enabled: bool = os.getenv("ASR_ENABLED", "0").lower() in ("1", "true", "yes")
     # tiny / base / small：int8 权重约 75MB / 145MB / 460MB，越小中文识别率越低
     asr_model_size: str = os.getenv("ASR_MODEL_SIZE", "small")
+    # CTranslate2 推理线程数。4 核 / 2 个 uvicorn 进程，各 2 线程不超订阅；
+    # 实测两进程并发首次加载曾达 147s，主要来自 CPU 争抢。
+    asr_cpu_threads: int = max(1, min(8, int(os.getenv("ASR_CPU_THREADS", "2"))))
 
     # ---- 尾部截断擦除（L2.5）：关掉后 /api/privacy/erase 只接受整会话擦除 ----
     turn_erase_enabled: bool = os.getenv(

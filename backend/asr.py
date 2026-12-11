@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import math
+import threading
 from typing import Any
 
 import numpy as np
@@ -43,16 +44,25 @@ ASR_MODEL_REPO = ASR_MODEL_REPOS[ASR_MODEL_SIZE]
 ASR_MODEL_FILES = ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt")
 
 _model = None
+# 后台预热线程与首个 /api/asr 请求可能同时进来；没有锁会重复加载
+# 483MB 权重并让两个 CTranslate2 实例互抢 CPU。
+_load_lock = threading.Lock()
+# 4 核 CPU 上并发转写无收益，串行推理避免超订阅。
+_infer_lock = threading.Lock()
 
 
 def get_model():
-    """懒加载 Whisper 模型（首次会下载，之后走本地缓存）。"""
+    """懒加载 Whisper 模型（double-checked locking，线程安全）。"""
     global _model
     if _model is None:
-        from faster_whisper import WhisperModel
+        with _load_lock:
+            if _model is None:
+                from faster_whisper import WhisperModel
 
-        _model = WhisperModel(ASR_MODEL_SIZE, device=ASR_DEVICE,
-                              compute_type=ASR_COMPUTE)
+                _model = WhisperModel(
+                    ASR_MODEL_SIZE, device=ASR_DEVICE,
+                    compute_type=ASR_COMPUTE,
+                    cpu_threads=_s.asr_cpu_threads)
     return _model
 
 
@@ -387,13 +397,16 @@ def transcribe(data: bytes, language: str = "zh") -> dict[str, Any]:
         asr_error = "音频解码后为空"
     if x.size > 0 and asr_available():
         try:
-            model = get_model()
-            segments, info = model.transcribe(
-                x, language=language, beam_size=5,
-                vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 400},
-            )
-            segs = list(segments)
+            # 加载 + 推理都在线程里同步执行，用锁串行：
+            # 事件循环已由 main.py 的 run_in_threadpool 让出，这里只管 CPU 争抢。
+            with _infer_lock:
+                model = get_model()
+                segments, info = model.transcribe(
+                    x, language=language, beam_size=5,
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 400},
+                )
+                segs = list(segments)
             # Whisper 对非语音/纯噪声会产生幻觉文本（实测对合成音输出
             # "字幕by索兰娅"）。用 no_speech_prob 过滤，避免脏文本污染上下文。
             NO_SPEECH_MAX = 0.6

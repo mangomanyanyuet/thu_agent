@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Literal
 
@@ -15,6 +16,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile  # n
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import JSONResponse, Response, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
+from starlette.concurrency import run_in_threadpool  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 from config import get_settings  # noqa: E402
@@ -508,7 +510,10 @@ async def asr_transcribe(file: UploadFile = File(...), language: str = "zh"):
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(413, "音频过大（上限 25MB）")
     try:
-        return asr.transcribe(data, language=language)
+        # 原来是 async 里直接同步调 asr.transcribe()，会卡住整个
+        # uvicorn 事件循环：实测首次加载 147s 期间连 /api/asr/status
+        # 都无响应。丢到线程池后其它接口照常服务。
+        return await run_in_threadpool(asr.transcribe, data, language=language)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(500, f"语音处理失败：{exc}") from exc
 
@@ -1180,6 +1185,21 @@ def on_startup():
             print(f"[auth] 清理过期 token {expired} 条", flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f"[auth] 初始化失败（服务继续运行）：{exc}", flush=True)
+
+    # ASR 后台预热：不能同步阻塞 startup —— systemd TimeoutStartUSec=90s，
+    # 两个服务进程并发加载 483MB 权重实测可达 147s，同步预热会触发
+    # Restart=always 无限重启循环。派发守护线程让服务先就绪。
+    def _warm_asr():
+        try:
+            import asr
+
+            if asr.ASR_ENABLED and asr.asr_available() and asr.model_ready():
+                asr.get_model()
+                print("[asr] 模型预热完成", flush=True)
+        except Exception as exc:  # noqa: BLE001  预热失败不影响服务
+            print(f"[asr] 预热失败（服务继续运行）：{exc}", flush=True)
+
+    threading.Thread(target=_warm_asr, daemon=True).start()
 
 
 # ================================================================== 陪伴会话
